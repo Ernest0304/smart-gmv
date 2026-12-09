@@ -640,6 +640,8 @@ function loginStep(step) {
 
 /* ---------- self-registration (cross-site helpers / new part-timers) ---------- */
 function openRegister() {
+  $('reg-form').classList.remove('hidden');
+  $('reg-pending').classList.add('hidden');
   $('reg-name').value = '';
   $('reg-pin').value = '';
   $('reg-pin2').value = '';
@@ -677,6 +679,11 @@ function updateRegBtn() {
   $('reg-pin-note').classList.toggle('hidden', !(p1.length === 4 && p2.length === 4 && p1 !== p2));
   $('reg-submit').disabled = $('reg-name').value.trim().length < 2 || !pinOk;
 }
+function showRegPending(title) {
+  $('reg-pending-name').textContent = title;
+  $('reg-form').classList.add('hidden');
+  $('reg-pending').classList.remove('hidden');
+}
 async function submitRegistration(allowDuplicate) {
   const name = $('reg-name').value.trim();
   $('reg-submit').disabled = true;
@@ -692,13 +699,18 @@ async function submitRegistration(allowDuplicate) {
     });
     const d = await r.json().catch(() => ({}));
     if (r.status === 409 && d.existing) {
+      // pending = registered but not yet approved (Active unticked in the Staff tab)
+      const waiting = !!d.existing.pending;
       $('dup-detail').textContent = `“${d.existing.name}” is already on the staff list`
-        + (d.existing.home ? ` (home site ${d.existing.home})` : '') + '.';
-      $('dup-me-label').textContent = `That's me — continue as ${d.existing.name}`;
+        + (waiting ? ', waiting for a supervisor to approve it'
+          : (d.existing.home ? ` (home site ${d.existing.home})` : '')) + '.';
+      $('dup-me-label').textContent = waiting ? "That's me — I'm waiting for approval"
+        : `That's me — continue as ${d.existing.name}`;
       $('dup-new-label').textContent = `I'm a different ${name} — register anyway`;
       $('dup-overlay').classList.remove('hidden');
       $('dup-me').onclick = () => {
         $('dup-overlay').classList.add('hidden');
+        if (waiting) { showRegPending(`${d.existing.name}, you're already registered`); return; }
         proceedToPin(DATA.staff.find((p) => p.id === d.existing.id)
           || { id: d.existing.id, name: d.existing.name, home: d.existing.home,
                homeSites: d.existing.homeSites || [], needsPin: !!d.existing.needsPin });
@@ -708,13 +720,9 @@ async function submitRegistration(allowDuplicate) {
       return;
     }
     if (!r.ok) throw new Error(detailText(d, `HTTP ${r.status}`));
-    // PIN was chosen in the form and is already on the server — straight in.
-    DATA.staff.push(d.staff);
-    if (!d.token) throw new Error('The app was just updated — log in once more');
-    setSession(d.token, d.staff && d.staff.id);
-    state.staff = d.staff;
-    toast(`Welcome, ${d.staff.name} — you're on the list now`);
-    enterApp();
+    // Since 9 Dec a supervisor ticks Active in the Staff tab before a new account
+    // can sign in, so registration ends here: no session, no entry into the app.
+    showRegPending(`${(d.staff && d.staff.name) || name}, you're registered`);
   } catch (e) {
     $('reg-error').textContent = `Registration failed: ${e.message}`;
     $('reg-error').classList.remove('hidden');
