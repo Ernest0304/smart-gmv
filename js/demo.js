@@ -27,8 +27,8 @@ const DEMO = (() => {
     'Midnight Mochi':   { grab: [7, 168.40],   fp: [3, 71.20] },
   };
 
-  const today = (() => {
-    const d = new Date(); const p = (n) => String(n).padStart(2, '0');
+  const today = (() => {                     // the business day, as in the app: it turns at 06:00
+    const d = new Date(Date.now() - 6 * 3600 * 1000); const p = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   })();
   const stamp = (hhmm) => `${today} ${hhmm}:00`;
@@ -101,6 +101,77 @@ const DEMO = (() => {
       flags: [{ date: today, kitchen: 'K7', brand: 'Bao Department', flag: 'CHECK', edited: true }] };
   }
 
+  /* ---------- the days before, for Review ----------
+     The same brand and day always give the same figures, busier from Friday to Sunday. Yesterday has no
+     records at all: a round nobody entered. On the 9th of a month one brand was left out, and on the 17th the
+     opening GMV of the 24-hour brand could not be deducted. */
+  const OPENING = { grab: [5, 121.30], fp: [2, 44.10] };         // its 10 am reading, on every day
+  const cents = (x) => Math.round(x * 100) / 100;
+  const daysAgo = (n, from = today) => new Date(Date.parse(from) - n * 864e5).toISOString().slice(0, 10);
+  const dice = (key) => {                    // 0 to 1, always the same for the same key
+    let h = 2166136261;
+    for (const c of key) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+    h = Math.imul(h ^ (h >>> 15), 2246822507);
+    return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+  };
+  function evening(date) {                   // one past day, as GET /api/records sends it
+    if (date >= daysAgo(1)) return [];
+    const weekday = new Date(date).getUTCDay();
+    const dom = date.slice(8);
+    const row = (m, type, hour, rest) => ({
+      recordId: `S1-${m.kitchen}-${m.brand.toLowerCase().replace(/[^a-z]/g, '')}-demo-${date.replace(/-/g, '')}-${type === 'closing' ? 'C' : 'B'}`,
+      recordType: type, salesDate: date, timestamp: `${date} ${hour}:${String(10 + Math.floor(49 * dice(date + m.brand)))}:00`,
+      kitchen: m.kitchen, brand: m.brand, sfdcId: m.sfdcId, status: 'Operated',
+      staff: `${['Nur', 'Wei', 'Ravi'][Math.floor(3 * dice(date))]} (st-demo)`, channels: {},
+      edited: false, baselineRef: '', billables: {}, billingFlag: type === 'closing' ? 'OK' : '', notes: '', ...rest });
+    return MERCHANTS.filter((m) => !(m.brand === 'Wok & Ladle' && dom === '09')).flatMap((m) => {
+      if (m.brand === 'Midnight Mochi' && weekday === 1) return [row(m, 'closing', '21', { status: 'Not operated' })];
+      const channels = {}, billables = {}, notes = [];
+      const stuck = m.overnight && dom === '17';
+      ['grab', 'fp'].forEach((k) => {
+        const [o, g] = READS[m.brand][k];
+        const orders = Math.max(1, Math.round(o * [1.2, 0.8, 0.9, 0.95, 1, 1.2, 1.3][weekday] * (0.8 + 0.4 * dice(m.brand + date + k))));
+        const gmv = cents(orders * g / o * (0.94 + 0.12 * dice(k + date + m.brand)));
+        const [oo, og] = m.overnight ? OPENING[k] : [0, 0];
+        channels[k] = ch(orders + oo, cents(gmv + og));
+        if (!stuck) billables[k] = { orders, gmv };
+      });
+      if (m.brand === 'Satay After Dark' && weekday > 4) {        // two orders were still waiting for a rider
+        const extras = [['GF-318', 24.60], ['GF-322', 31.90]].map(([orderRef, gmv]) => ({ gmv, aiGmv: gmv, conf: 'high', orderRef, photo: '', photoId: '' }));
+        const c = channels.grab;
+        channels.grab = { ...c, extras, orders: c.orders + 2, gmv: cents(c.gmv + 56.50) };
+        billables.grab = { orders: channels.grab.orders, gmv: channels.grab.gmv };
+        notes.push('incl. 2 pending-pickup orders $56.50 — see Grab Extras photos');
+      }
+      if (m.overnight) notes.push(stuck ? 'NO MORNING BASELINE — flagged for supervisor review' : '24H: opening deducted');
+      const closing = row(m, 'closing', '21', { channels, billables, edited: dice(m.brand + date) < 0.05,
+        baselineRef: m.overnight && !stuck ? 'demo-B' : '', billingFlag: stuck ? 'NO_BASELINE' : 'OK', notes: notes.join('; ') });
+      return m.overnight && !stuck
+        ? [closing, row(m, 'baseline', '10', { status: '', channels: { grab: ch(...OPENING.grab), fp: ch(...OPENING.fp) } })] : [closing];
+    });
+  }
+  const savedHere = new Map();               // `date kitchen brand` -> what was saved in this preview, until it is reloaded
+  const nightOf = (r) => `${r.salesDate} ${r.kitchen} ${r.brand}`;
+  function rowsOf(date) {
+    const rows = evening(date).map((r) => (r.recordType === 'closing' && savedHere.get(nightOf(r))) || r);
+    return rows.concat([...savedHere.values()].filter((r) => r.salesDate === date && !rows.includes(r)));
+  }
+  function keep(p) {                         // a corrected or added past day shows up in the next read
+    const before = evening(p.salesDate).find((r) => r.recordType === 'closing' && nightOf(r) === nightOf(p));
+    const channels = {}, billables = {};
+    Object.entries(p.channels).forEach(([k, c]) => {
+      const extras = c.extras || [];
+      const orders = (c.finalOrders || 0) + extras.length, gmv = cents(extras.reduce((t, e) => t + e.gmv, c.finalGmv || 0));
+      channels[k] = { ...ch(c.finalOrders, c.finalGmv), orders, gmv, extras, noSales: !!c.noSales };
+      const [oo, og] = before && before.baselineRef ? OPENING[k] || [0, 0] : [0, 0];
+      if (k === 'grab' || k === 'fp') billables[k] = { orders: orders - oo, gmv: cents(gmv - og) };
+    });
+    savedHere.set(nightOf(p), { recordId: p.recordId, recordType: 'closing', salesDate: p.salesDate,
+      timestamp: before ? before.timestamp : p.confirmedAt, kitchen: p.kitchen, brand: p.brand, sfdcId: p.sfdcId,
+      status: p.kitchenStatus, staff: `${p.staffName} (st-demo)`, channels, edited: !!before,
+      baselineRef: before ? before.baselineRef : '', billables, billingFlag: 'OK', notes: before ? before.notes : '' });
+  }
+
   const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
   const reply = (body, status = 200) =>
     ({ ok: status < 400, status, json: async () => body });
@@ -108,6 +179,7 @@ const DEMO = (() => {
   async function fetch_(path, opts) {
     const method = (opts && opts.method) || 'GET';
     const p = path.split('?')[0];
+    const query = new URLSearchParams(path.split('?')[1] || '');
 
     if (p === '/api/catalog') {
       return reply({ sites: [{ id: 'S1', name: 'Tampines (demo)' }],
@@ -136,7 +208,10 @@ const DEMO = (() => {
       return reply({ records: TODAY_RECORDS });
     }
     if (p === '/api/records' && method === 'GET') {
-      return reply({ records: [] });          // Review: keep the demo shallow
+      await wait(400);
+      const records = [];
+      for (let d = query.get('from'); d <= query.get('to'); d = daysAgo(-1, d)) records.push(...rowsOf(d));
+      return reply({ records });
     }
     if (p === '/api/extract') {
       await wait(1200);                       // feel of the real read
@@ -150,11 +225,13 @@ const DEMO = (() => {
     }
     if (p === '/api/records' && method === 'POST') {
       await wait(550);
+      const saved = JSON.parse(opts.body);
+      if (saved.recordType === 'closing' && saved.salesDate !== today) keep(saved);
       return reply({ ok: true, replay: false, photoLinks: {}, extrasLinks: {},
         billing: 'OK', warnings: [] });
     }
     if (p === '/api/billing') {
-      return reply(demoBilling(new URLSearchParams(path.split('?')[1] || '')));
+      return reply(demoBilling(query));
     }
     // staff registration, pin change, merchants … — not part of the preview
     return reply({ error: 'not in the demo' }, 404);

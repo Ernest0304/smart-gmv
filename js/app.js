@@ -956,8 +956,7 @@ async function enterApp() {
   state.baselineMeta = {};
   state.history = {};
   state.amendments = [];        // the previous site's licensee corrections must not follow (review #14)
-  rv.loaded = false;
-  rv.unmatched = {};
+  resetReview();
   state.hydrateError = null;
   state.salesDate = businessDate();
   $('hdr-site').textContent = `${state.site.name} · ${state.site.id}`;
@@ -995,7 +994,7 @@ function serverRecToLocal(sr) {
     recordId: sr.recordId, staffName: (sr.staff || '').replace(/\s*\([^)]*\)$/, ''),
     auditEdited: !!sr.edited, billingFlag: sr.billingFlag || '',
     savedAt: sr.timestamp || '',
-    salesDate: sr.salesDate, channels: {}, expanded: {} };
+    salesDate: sr.salesDate, row: sr, channels: {}, expanded: {} };
   Object.entries(sr.channels).forEach(([ch, c]) => {
     rec.channels[ch] = {
       aiOrders: numOrU(c.aiOrders), aiGmv: numOrU(c.aiGmv),
@@ -1042,7 +1041,9 @@ function localBusy(m, baseline) {
     const bm = state.baselineMeta[m.id] || {};
     return !!(bm.inFlight || bm.error || (!bm.saved && baselineHasShots(m)) || (bm.saved && baselineDirty(m.id)));
   }
-  const r = state.records[m.id];
+  return recBusy(state.records[m.id]);
+}
+function recBusy(r) {                          // work on this record that the server does not have yet
   return !!(r && (r.inFlight || r.saveError || r.draft || (!r.saved && recHasChannelData(r))
     || editedSinceSave(r)));                 // saved, then edited here
 }
@@ -1404,7 +1405,8 @@ function renderChecklist() {
     </div>`;
   }).join('');
 
-  document.querySelectorAll('.merchant-card').forEach((c) => c.onclick = () => openCapture(c.dataset.id, c.dataset.mode));
+  // its own cards only: this runs when a read lands, and Review's cards may be on screen by then
+  $('view-checklist').querySelectorAll('.merchant-card').forEach((c) => c.onclick = () => openCapture(c.dataset.id, c.dataset.mode));
 }
 $('btn-logout').onclick = () => attemptLogout();
 function logout() {
@@ -1415,8 +1417,7 @@ function logout() {
   state.pin = '';
   state.pinFirst = '';
   state.history = {};
-  rv.loaded = false;
-  rv.unmatched = {};
+  resetReview();
   paintPin();
   renderResume();       // the person who just logged out is now the top card
   loginStep('site');
@@ -1573,137 +1574,304 @@ function renderBrands() {
 /* ---------- review previous days (real GMV Raw Data rows) ---------- */
 const REVIEW_CHIP_DAYS = 6;          // the week the chips cover
 const REVIEW_MAX_DAYS = 30;          // matches the server's EDIT_WINDOW_DAYS
-const rv = { offset: 0, loading: false, loaded: false, error: null, unmatched: {},
-             picked: null };          // a day past the chips, reached by the picker
-function openReview() {
-  rv.offset = 0;
-  renderReview();
-  show('view-review');
-  loadHistory(true);   // fresh read on every open — another phone may have saved since
+const rv = { offset: 0, unmatched: {},
+             reads: {},              // offset -> the read that brings that day: nothing yet, then its rows or an error
+             picked: null,           // a day past the chips, reached by the picker
+             month: null,            // 'YYYY-MM' while a whole month is looked at, else one day at a time
+             dayOpen: false,         // one day of that month is open, not its list
+             months: {},             // 'YYYY-MM' -> the read of that month; stale once a record in it was saved
+             top: 0 };               // where the month's list was left, to come back to
+const thisMonth = () => state.salesDate.slice(0, 7);
+const lastMonth = () => dateForOffset(Number(state.salesDate.slice(8))).slice(0, 7);
+/* Older days may already be billed. The server refuses to change them, so here they are view only. */
+const canEditDay = (ymd) => daysBetween(businessDate(), ymd) <= REVIEW_MAX_DAYS;
+/* On every open, because another phone may have saved since, and when the app goes on to another site, person
+   or day. A read that is still on its way finds itself forgotten and changes nothing. */
+function resetReview() {
+  Object.assign(rv, { offset: 0, month: null, reads: {}, months: {}, unmatched: {} });
 }
-$('btn-review-back').onclick = () => { backToChecklist(); };
+function openReview() {
+  resetReview();
+  loadHistory();
+  show('view-review');
+}
+$('btn-review-back').onclick = () => {
+  if (rv.month && rv.dayOpen) showMonth(rv.month, rv.top); else backToChecklist();
+};
 
-/* Pull the last 6 business days for this site in ONE call and bucket them by
-   offset. Baseline rows are kept separately for display; rows whose brand no
-   longer matches the catalog (renamed in the sheet) surface as read-only. */
-async function loadHistory(force) {
-  if (rv.loading || (rv.loaded && !force)) return;
-  rv.loading = true;
-  rv.error = null;
-  renderReview();
+/* This site's saved rows from one day to another, in ONE call: two sheet reads, however many days it covers. */
+async function readRows(read, from, to) {
   try {
-    const r = await api(`/api/records?site=${state.site.id}`
-      + `&from=${dateForOffset(6)}&to=${dateForOffset(1)}`);
+    const r = await api(`/api/records?site=${state.site.id}&from=${from}&to=${to}`);
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(detailText(d, `HTTP ${r.status}`));
-    for (let o = 1; o <= 6; o++) state.history[o] = {};
-    rv.unmatched = {};
-    (d.records || []).forEach((sr) => {
-      const off = offsetForDate(sr.salesDate);
-      if (off < 1 || off > 6) return;
-      const m = merchantForRow(sr);
-      if (!m) { (rv.unmatched[off] = rv.unmatched[off] || []).push(sr); return; }
-      if (sr.recordType === 'baseline') {
-        // store alongside the day's records; '_baselines' can never collide
-        // with a merchant id, and only the review renderer reads it
-        (state.history[off]._baselines = state.history[off]._baselines || {})[m.id] = sr;
-      } else {
-        state.history[off][m.id] = serverRecToLocal(sr);
-      }
-    });
-    rv.loaded = true;
-  } catch (e) {
-    rv.error = e.message;
-  }
-  rv.loading = false;
+    if (!r.ok || !d.records) throw new Error(detailText(d, r.ok ? 'incomplete answer' : `HTTP ${r.status}`));
+    read.rows = d.records;
+  } catch (e) { read.error = e.message; }
+}
+/* One day's rows become that day's store. Baseline rows are kept separately for
+   display; rows whose brand no longer matches the catalog (renamed in the sheet)
+   surface as read-only. Work on this phone that is not saved yet stays as it is,
+   unless the record was saved elsewhere since this phone read it: it was entered
+   on older figures then, and saving it would undo the other save. */
+function fillDay(offset, rows) {
+  const kept = Object.entries(state.history[offset] || {}).filter(([, rec]) => recBusy(rec));
+  const day = state.history[offset] = {};
+  rv.unmatched[offset] = [];
+  rows.forEach((sr) => {
+    const m = merchantForRow(sr);
+    if (!m) rv.unmatched[offset].push(sr);
+    // '_baselines' can never collide with a merchant id, and only the review renderer reads it
+    else if (sr.recordType === 'baseline') (day._baselines = day._baselines || {})[m.id] = sr;
+    else day[m.id] = serverRecToLocal(sr);
+  });
+  kept.forEach(([mid, rec]) => {
+    const was = day[mid], mine = was && was.staffName === state.staff.name;
+    // saved elsewhere: neither the row this phone had read (rec.row), nor what it has saved itself since (amendedBy)
+    const newer = was && !rec.inFlight
+      && (!rec.saved || (JSON.stringify(rec.row) !== JSON.stringify(was.row) && !(rec.amendedBy && mine)));
+    if (!newer) day[mid] = rec;
+    else if (!mine) toast(`↻ ${was.row.brand}: ${was.staffName} saved this record first. Your change was not saved — check the figures`);
+  });
+}
+const rowsOn = (rows, offset) => rows.filter((sr) => sr.salesDate === dateForOffset(offset));
+
+/* Pull the last 6 business days for this site in ONE call and bucket them by offset. */
+async function loadHistory() {
+  const read = {}, days = [];
+  for (let o = 1; o <= REVIEW_CHIP_DAYS; o++) if (!(rv.reads[o] || {}).rows) days.push(o);
+  days.forEach((o) => { rv.reads[o] = read; });
   renderReview();
+  await readRows(read, dateForOffset(REVIEW_CHIP_DAYS), dateForOffset(1));
+  const mine = days.filter((o) => rv.reads[o] === read);       // the month may have brought one of them first
+  if (read.rows) mine.forEach((o) => fillDay(o, rowsOn(read.rows, o)));
+  if (mine.length) renderReview();
 }
 
 /* One day beyond the chip week. loadHistory pulls the whole week in a single
    call because those days are read constantly; a picked day is one date, asked
    for on demand, and cached so flipping back to it costs nothing. */
-async function loadDay(offset) {
-  const store = state.history[offset];
-  if (store && store._loaded) { renderReview(); return; }
-  rv.loading = true; rv.error = null; renderReview();
-  try {
-    const day = dateForOffset(offset);
-    const r = await api(`/api/records?site=${state.site.id}&from=${day}&to=${day}`);
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(detailText(d, `HTTP ${r.status}`));
-    state.history[offset] = {};
-    rv.unmatched[offset] = [];
-    (d.records || []).forEach((sr) => {
-      const m = merchantForRow(sr);
-      if (!m) { rv.unmatched[offset].push(sr); return; }
-      if (sr.recordType === 'baseline') {
-        (state.history[offset]._baselines = state.history[offset]._baselines || {})[m.id] = sr;
-      } else {
-        state.history[offset][m.id] = serverRecToLocal(sr);
-      }
-    });
-    state.history[offset]._loaded = true;
-  } catch (e) {
-    rv.error = e.message;
-  }
-  rv.loading = false;
+async function loadDay(offset) {              // -> false when the phone has gone on to something else meanwhile
+  const read = rv.reads[offset] = {};
   renderReview();
+  await readRows(read, dateForOffset(offset), dateForOffset(offset));
+  if (rv.reads[offset] !== read) return false;
+  if (read.rows) { fillDay(offset, read.rows); state.history[offset]._loaded = true; }
+  renderReview();
+  return true;
+}
+function showDay(offset) {                    // by day; a read that failed is tried again
+  rv.offset = offset;
+  const read = rv.reads[offset];
+  if (!offset || (read && !read.error)) renderReview();
+  else if (offset > REVIEW_CHIP_DAYS) loadDay(offset);
+  else loadHistory();
+}
+
+/* ---------- a whole month: this one up to yesterday, or the one before (Ernest, 23 Dec) ----------
+   One call brings the month. Its list shows a line per day; a day opens out of the same answer, and a record
+   opens as it does by day, or view only once the day is past the server's edit window. */
+function monthDays(ym) {                      // its days that are over, newest first, as offsets
+  const days = [];
+  for (let o = 1; dateForOffset(o) >= `${ym}-01`; o++) if (dateForOffset(o).startsWith(ym)) days.push(o);
+  return days;
+}
+function showMonth(ym, top = 0) {
+  Object.assign(rv, { month: ym, dayOpen: false, top });
+  drawMonth();
+}
+function showMonthDay(ym, offset) {
+  Object.assign(rv, { month: ym, dayOpen: true, offset });
+  drawMonth();
+}
+function drawMonth() {                        // the month's list, or its open day; read first where that is needed
+  const mo = rv.months[rv.month];
+  if (!mo || mo.stale || mo.error) { loadMonth(rv.month); return; }
+  renderReview();
+  window.scrollTo(0, rv.dayOpen ? 0 : rv.top);
+}
+/* The read starts one day early, on the last day of the month before. That day is not shown: a brand with a
+   record there was already open, which makes a gap on the 1st visible as one. */
+async function loadMonth(ym) {
+  const mo = rv.months[ym] = {}, days = monthDays(ym);
+  if (!days.length) mo.rows = [];             // on the 1st no day of this month is over yet
+  renderReview();
+  if (mo.rows) return;
+  await readRows(mo, dateForOffset(days[days.length - 1] + 1), dateForOffset(days[0]));
+  if (rv.months[ym] !== mo || rv.month !== ym || $('view-review').classList.contains('hidden')) return;
+  renderReview();
+  window.scrollTo(0, rv.dayOpen ? 0 : rv.top);
+}
+/* What a night counts for, the way Monthly billing adds it up: Grab and foodpanda after the opening GMV of a
+   24-hour kitchen (the server's figure), the other channels as recorded. A reading the opening GMV could not be
+   deducted from has no such figure. It is in no total, and the list says so. Text in a cell counts 0, as there. */
+const notCounted = (sr) => CORE.filter((ch) => sr.recordType === 'closing'
+  && sr.channels[ch] && sr.channels[ch].gmv !== '' && !sr.billables[ch]);
+function nightFigures(sr) {
+  const parts = [...Object.values(sr.billables),
+    ...Object.entries(sr.channels).filter(([ch]) => !CORE.includes(ch)).map(([, c]) => c)];
+  return { orders: parts.reduce((t, c) => t + (Number(c.orders) || 0), 0),
+           gmv: parts.reduce((t, c) => t + (Number(c.gmv) || 0), 0) };
+}
+/* A day's closings the way the list counts them, and how many of them have a figure that is not counted. */
+function dayFigures(rows) {
+  const sums = rows.map(nightFigures);
+  const total = (f) => sums.reduce((t, x) => t + x[f], 0);
+  return { orders: total('orders'), gmv: total('gmv'), open: rows.filter((sr) => notCounted(sr).length).length };
+}
+/* The dine-in of a month, or a catering order, can be all that a row holds. The evening's own figures are missing
+   then, which its total does not show. */
+function noEvening(sr) {
+  const m = sr.recordType === 'closing' && sr.status === 'Operated' && merchantForRow(sr);
+  return !!m && coreFor(m).length > 0 && !CORE.some((ch) => sr.channels[ch]);
+}
+/* Who has no record on a day. A brand that joined later is not missing before its first one, and one that is
+   disabled by now is not missing after its last. */
+function recordDays(rows) {                   // merchant id -> the days it has a record on
+  const on = {};
+  rows.forEach((sr) => {
+    const m = sr.recordType === 'closing' && merchantForRow(sr);
+    if (m) (on[m.id] = on[m.id] || []).push(sr.salesDate);
+  });
+  return on;
+}
+const isGap = (m, ymd, on) => !on.includes(ymd) && on.some((d) => d < ymd)
+  && (!m.disabled || on.some((d) => d > ymd));
+const firstOn = (on) => dayLabel(offsetForDate([...on].sort()[0]));
+
+function renderMonth(rows) {
+  const name = esc(monthLabel(rv.month));
+  const days = monthDays(rv.month);
+  const nights = rows.filter((sr) => sr.recordType === 'closing' && sr.salesDate.startsWith(rv.month));
+  if (!nights.length) {
+    $('rv-list').innerHTML = `<p class="ab-note" style="margin-top:14px">${days.length ? `No records saved in ${name}.`
+      : `${name} starts today. Its days show here from tomorrow.`}</p>`;
+    return;
+  }
+  const on = recordDays(rows);
+  const firstLocked = days.find((o) => !canEditDay(dateForOffset(o)));
+  const names = (list) => `${esc(list.slice(0, 2).join(', '))}${list.length > 2 ? ` +${list.length - 2}` : ''}`;
+  const list = days.map((o) => {
+    const ymd = dateForOffset(o);
+    const day = nights.filter((sr) => sr.salesDate === ymd), sum = dayFigures(day);
+    const gaps = state.merchants.filter((m) => isGap(m, ymd, on[m.id] || [])).map((m) => m.brand);
+    const bare = day.filter(noEvening).map((sr) => sr.brand);
+    const [y, mo, d] = ymd.split('-').map(Number);
+    return (o === firstLocked ? `<div class="roster-group" style="margin-top:16px">View only · more than ${REVIEW_MAX_DAYS} days ago</div>` : '')
+      + `<div class="merchant-card" data-o="${o}"><div class="m-kitchen">${d}</div>
+        <div class="m-info"><div class="m-name">${new Date(y, mo - 1, d).toLocaleDateString('en-SG', { weekday: 'long' })}</div>
+          <div class="m-tags">${day.length ? `<span class="customer-meta">${day.length} record${day.length > 1 ? 's' : ''}</span>` : '<span class="rv-gap">nothing saved</span>'}
+            ${day.some((sr) => sr.channels.dinein || sr.channels.promodinein) ? '<span class="tag retail">incl. dine-in</span>' : ''}
+            ${sum.open ? `<span class="tag flagwarn">${ic('alert')} ${sum.open} not counted</span>` : ''}
+            ${bare.length ? `<span class="rv-gap">no Grab / foodpanda: ${names(bare)}</span>` : ''}
+            ${day.length && gaps.length ? `<span class="rv-gap">no record: ${names(gaps)}</span>` : ''}</div></div>
+        <div style="text-align:right"><div class="m-status done">${day.length ? `${sum.orders} orders` : ''}</div>
+          <div class="m-total">${day.length ? money(sum.gmv) : '—'}</div></div>
+        <span class="rv-chev">›</span></div>`;
+  }).join('');
+  const never = state.merchants.filter((m) => !m.disabled && !on[m.id]).map((m) => m.brand);
+  // joined then, or left out until then: the month cannot tell, so it says when they start
+  const late = state.merchants.filter((m) => on[m.id] && on[m.id].every((d) => d > `${rv.month}-01`))
+    .map((m) => `${m.brand} ${firstOn(on[m.id])}`);
+  $('rv-list').innerHTML = `<div class="roster-group">${name}${rv.month === thisMonth() ? ' · up to yesterday' : ''}</div>
+    <div class="list-head" style="display:none"><span>Date</span><span>Day</span><span>Orders</span><span>GMV</span><span></span></div>
+    ${list}${never.length ? `<p class="ab-note">No record at all in ${name}: ${esc(never.join(', '))}.</p>` : ''}
+    ${late.length ? `<p class="ab-note">First record in ${name}: ${esc(late.join(', '))}.</p>` : ''}`;
+  $('rv-list').querySelectorAll('.merchant-card').forEach((c) => c.onclick = () => {
+    rv.top = window.scrollY;
+    showMonthDay(rv.month, Number(c.dataset.o));
+  });
 }
 
 function renderReview() {
-  $('rv-sub').textContent = `${state.site.name} · ${state.site.id}`;
+  $('rv-sub').textContent = `${state.site.name} · ${state.site.id}${!rv.month ? ''
+    : ` · ${rv.dayOpen ? bizDayLabel(dateForOffset(rv.offset)) : monthLabel(rv.month)}`}`;
+  // a month is read per site, and the catering entry is not one
+  $('rv-modes').classList.toggle('hidden', state.site.id === CATERING_SITE);
+  const modes = { day: null, this: thisMonth(), last: lastMonth() };
+  $('rv-modes').querySelectorAll('button').forEach((b) => {
+    const ym = modes[b.dataset.show];
+    b.classList.toggle('active', rv.month === ym);
+    b.setAttribute('aria-pressed', rv.month === ym);
+    b.onclick = () => {
+      if (ym) { showMonth(ym); return; }
+      rv.month = null;
+      showDay(0);
+    };
+  });
+  ['rv-dates', 'rv-pick'].forEach((id) => $(id).classList.toggle('hidden', !!rv.month));
   const days = [...Array(REVIEW_CHIP_DAYS + 1)].map((_, i) => ({ offset: i, label: dayLabel(i) }));
   // a picked day sits at the end as its own chip, so the reader can see which
   // day they are on and tap back to it after visiting the week
   if (rv.picked && rv.picked > REVIEW_CHIP_DAYS) days.push({ offset: rv.picked, label: dayLabel(rv.picked) });
   $('rv-dates').innerHTML = days.map((d) =>
     `<button class="chip ${rv.offset === d.offset ? 'active' : ''}" data-o="${d.offset}">${esc(d.label)}</button>`).join('');
-  $('rv-dates').querySelectorAll('.chip').forEach((b) => b.onclick = () => {
-    rv.offset = +b.dataset.o;
-    if (rv.offset > REVIEW_CHIP_DAYS) loadDay(rv.offset); else renderReview();
-  });
+  $('rv-dates').querySelectorAll('.chip').forEach((b) => b.onclick = () => showDay(+b.dataset.o));
 
   const pick = $('rv-date');
   if (pick) {
     pick.max = dateForOffset(1);                  // yesterday; today is the round itself
-    pick.min = dateForOffset(REVIEW_MAX_DAYS);
+    pick.min = [dateForOffset(REVIEW_MAX_DAYS), `${lastMonth()}-01`].sort()[0];
     pick.value = rv.offset ? dateForOffset(rv.offset) : '';
     pick.onchange = () => {
       if (!pick.value) return;
       const off = offsetForDate(pick.value);
-      if (off < 1 || off > REVIEW_MAX_DAYS) {
-        toast(`Pick a date within the last ${REVIEW_MAX_DAYS} days`);
+      if (off < 1 || pick.value < pick.min) {
+        toast(`Pick a date within the last ${REVIEW_MAX_DAYS} days or last month`);
         pick.value = rv.offset ? dateForOffset(rv.offset) : '';
         return;
       }
-      rv.offset = off;
+      if (!canEditDay(pick.value)) { showMonthDay(pick.value.slice(0, 7), off); return; }
       rv.picked = off > REVIEW_CHIP_DAYS ? off : null;
-      if (off > REVIEW_CHIP_DAYS) loadDay(off); else renderReview();
+      showDay(off);
     };
   }
 
-  if (rv.offset && rv.loading) {
-    $('rv-list').innerHTML = '<p class="ab-note" style="margin-top:14px"><span class="spinner sm"></span> Loading saved records…</p>';
-    return;
+  const mo = rv.months[rv.month];                  // undefined while one day at a time is looked at
+  const read = mo || rv.reads[rv.offset];
+  if (mo || rv.offset) {                           // today's records are on this phone already
+    if (read.error) {
+      $('rv-list').innerHTML = `<p class="ab-note" style="margin-top:14px">⚠ Could not load history (${esc(read.error)}).</p>
+        <button class="btn-primary" id="rv-retry" style="margin-top:10px">Try again</button>`;
+      $('rv-retry').onclick = () => (mo ? drawMonth() : showDay(rv.offset));
+      return;
+    }
+    if (!read.rows) {
+      $('rv-list').innerHTML = '<p class="ab-note" style="margin-top:14px"><span class="spinner sm"></span> Loading saved records…</p>';
+      return;
+    }
   }
-  if (rv.offset && rv.error) {
-    $('rv-list').innerHTML = `<p class="ab-note" style="margin-top:14px">⚠ Could not load history (${esc(rv.error)}).</p>
-      <button class="btn-primary" id="rv-retry" style="margin-top:10px">Try again</button>`;
-    $('rv-retry').onclick = () => loadHistory(true);
-    return;
+  if (mo && !rv.dayOpen) { renderMonth(mo.rows); return; }
+  if (mo && rv.reads[rv.offset] !== mo) {          // the day out of the rows its list was made from
+    rv.reads[rv.offset] = mo;
+    fillDay(rv.offset, rowsOn(mo.rows, rv.offset));
   }
 
-  /* Saved rows — tap to open and change (server logs every cell change). */
+  /* Saved rows — tap to open and change (server logs every cell change). On a day
+     that is view only they open to be looked at, and so do an opening reading and
+     a brand that is no longer in the catalog on any day. */
+  const ymd = dateForOffset(rv.offset);
+  const locked = !canEditDay(ymd);
   const store = recordsFor(rv.offset);
-  const rows = state.merchants.filter((m) => store[m.id] && store[m.id].saved).map((m) => ({ m, r: store[m.id] }));
-  const cards = rows.map(({ m, r }) => {
-    const badges =
-      (r.amendedBy ? `<span class="tag amend">✏️ amended by ${esc(r.amendedBy)}</span>`
+  const isSaved = (m) => !!(store[m.id] && store[m.id].saved);
+  /* Out of a month: the day's total as the month's list has it, and which card is not in it. The cards show what
+     the screens said, before the opening GMV. A save here makes both old, until the month is read again. */
+  const nights = mo && !mo.stale ? rowsOn(mo.rows, rv.offset).filter((sr) => sr.recordType === 'closing') : [];
+  const sum = dayFigures(nights);
+  const isOut = (sr) => nights.includes(sr) && notCounted(sr).length > 0;
+  const isBare = (sr) => nights.includes(sr) && noEvening(sr);
+  const look = [];
+  const lookAt = (sr) => `data-look="${look.push(sr) - 1}"`;
+  const card = (m, r, opens, note = '') => {
+    const badges = note
+      + (r.amendedBy ? `<span class="tag amend">✏️ amended by ${esc(r.amendedBy)}</span>`
         : r.auditEdited ? '<span class="tag amend">✏️ amended</span>' : '')
-      + (r.billingFlag && r.billingFlag !== 'OK' ? `<span class="tag flagwarn">${ic('alert')} ${esc(r.billingFlag)}</span>` : '');
+      + (isOut(r.row) ? `<span class="tag flagwarn">${ic('alert')} not counted</span>`
+        : r.billingFlag && r.billingFlag !== 'OK' ? `<span class="tag flagwarn">${ic('alert')} ${esc(r.billingFlag)}</span>` : '')
+      + (isBare(r.row) ? '<span class="rv-gap">no Grab / foodpanda</span>' : '')
+      + (editedSinceSave(r) ? '<span class="tag flagwarn">not saved yet</span>' : '');
     const by = `<span class="customer-meta">by ${esc(r.staffName || state.staff.name)}</span>`;
     if (r.status !== 'Operated') {
-      return `<div class="merchant-card done" data-mid="${esc(m.id)}"><div class="m-kitchen">${esc(m.kitchen)}</div>
+      return `<div class="merchant-card done" ${opens}><div class="m-kitchen">${esc(m.kitchen)}</div>
         <div class="m-info"><div class="m-name">${esc(m.brand)}</div>
           <div class="m-tags">${by}${badges}</div></div>
         <span class="m-status done">✓ ${esc(r.status)}</span><span class="rv-chev">›</span></div>`;
@@ -1712,55 +1880,124 @@ function renderReview() {
       s + Number(c.finalGmv ?? c.gmv ?? 0) + (c.extras || []).reduce((t, e) => t + Number(e.gmv || 0), 0), 0);
     const ords = Object.values(r.channels).reduce((s, c) =>
       s + Number(c.finalOrders ?? c.orders ?? 0) + (c.extras || []).length, 0);
-    return `<div class="merchant-card" data-mid="${esc(m.id)}"><div class="m-kitchen">${esc(m.kitchen)}</div>
+    return `<div class="merchant-card" ${opens}><div class="m-kitchen">${esc(m.kitchen)}</div>
       <div class="m-info"><div class="m-name">${esc(m.brand)}</div>
         <div class="m-tags">${by}${badges}</div></div>
       <div style="text-align:right"><div class="m-status done">${ords} orders</div><div class="m-total">${money(tot)}</div></div>
       <span class="rv-chev">›</span>
     </div>`;
-  }).join('');
+  };
+  const cards = state.merchants.filter(isSaved).map((m) =>
+    card(m, store[m.id], locked ? lookAt(store[m.id].row) : `data-mid="${esc(m.id)}"`)).join('');
 
   /* Morning baselines of that day — context for the deducted closings.
      View-only: a past baseline edit would re-open a billed comparison. */
-  const baselines = rv.offset ? (store._baselines || {}) : {};
-  const baseCards = Object.entries(baselines).map(([mid, sr]) => {
-    const m = findMerchant(mid);
-    if (!m) return '';
+  const strays = rv.offset ? (rv.unmatched[rv.offset] || []) : [];
+  const openings = [...Object.values(store._baselines || {}), ...strays.filter((sr) => sr.recordType === 'baseline')];
+  const baseCards = openings.map((sr) => {
     const chParts = Object.entries(sr.channels)
       .map(([ch, c]) => `${chName(ch)} ${c.orders || 0} · ${money(Number(c.gmv || 0))}`).join(' · ');
     const parts = [sr.status, chParts].filter(Boolean).join(' — ');
-    return `<div class="merchant-card rv-base"><div class="m-kitchen">${ic('sun')}</div>
-      <div class="m-info"><div class="m-name">${esc(m.brand)} — opening GMV</div>
-        <div class="m-tags"><span class="customer-meta">${esc(parts)} · deducted that night · view only</span></div></div></div>`;
+    return `<div class="merchant-card rv-base" ${lookAt(sr)}><div class="m-kitchen">${ic('sun')}</div>
+      <div class="m-info"><div class="m-name">${esc(sr.brand)} — opening GMV</div>
+        <div class="m-tags"><span class="customer-meta">${esc(parts)} · deducted that night · view only</span></div></div>
+      <span class="rv-chev">›</span></div>`;
   }).join('');
 
   /* Rows whose brand no longer matches the catalog (renamed in the sheet). */
-  const ghostCards = (rv.offset ? (rv.unmatched[rv.offset] || []) : []).map((sr) =>
-    `<div class="merchant-card rv-base"><div class="m-kitchen">${esc(sr.kitchen)}</div>
-      <div class="m-info"><div class="m-name">${esc(sr.brand)}</div>
-        <div class="m-tags"><span class="customer-meta">not in the current brand list — view in the sheet</span></div></div></div>`).join('');
+  const ghostCards = strays.filter((sr) => sr.recordType === 'closing').map((sr) =>
+    card(sr, serverRecToLocal(sr), lookAt(sr), '<span class="tag off">not in the current brand list</span>')).join('');
 
-  /* Merchants with NO record that day — one tap starts a back-fill. */
-  const missing = rv.offset ? state.merchants.filter((m) => !m.disabled && !store[m.id]) : [];
+  /* Merchants with NO record that day — one tap starts a back-fill, while the
+     server still takes one and the brand is not disabled. With the month at hand
+     it is known who had opened by then: a view-only day names only those, the
+     others say why they are here. */
+  const on = mo ? recordDays(mo.rows) : {};
+  const gap = (m) => isGap(m, ymd, on[m.id] || []);
+  const closed = (m) => locked || m.disabled;
+  const missing = rv.offset ? state.merchants.filter((m) => !isSaved(m) && (gap(m) || !closed(m))) : [];
+  const whyNone = (m) => (!mo || gap(m) ? 'nothing saved that day'
+    : on[m.id] ? `first in ${monthLabel(rv.month)}: ${firstOn(on[m.id])}` : `no record in ${monthLabel(rv.month)}`);
   const missingHTML = missing.length
     ? `<div class="roster-group" style="margin-top:16px">No record for ${esc(dayLabel(rv.offset))}</div>`
-      + missing.map((m) => `<div class="merchant-card rv-add" data-mid="${esc(m.id)}">
+      + missing.map((m) => `<div class="merchant-card rv-add ${closed(m) ? 'rv-none' : ''}" ${closed(m) ? '' : `data-mid="${esc(m.id)}"`}>
           <div class="m-kitchen">${esc(m.kitchen)}</div>
           <div class="m-info"><div class="m-name">${esc(m.brand)}</div>
-            <div class="m-tags"><span class="customer-meta">nothing saved that day</span></div></div>
-          <span class="m-status flag">＋ add record</span></div>`).join('')
+            <div class="m-tags"><span class="customer-meta">${esc(whyNone(m))}</span></div></div>
+          ${closed(m) ? '' : '<span class="m-status flag">＋ add record</span>'}</div>`).join('')
     : '';
 
   /* five cells, matching review's five-track row: the "saved by" line now sits
      under the brand rather than in its own column */
   const RV_HEAD = '<div class="list-head" style="display:none"><span>Kitchen</span><span>Brand</span><span>Orders</span><span>GMV</span><span></span></div>';
   const rvBody = cards + baseCards + ghostCards;
-  $('rv-list').innerHTML = (rvBody ? RV_HEAD + rvBody : (rv.offset
+  $('rv-list').innerHTML = (mo ? `<div class="roster-group">${esc(bizDayLabel(ymd))}</div>` : '')
+    + (nights.length ? `<p class="ab-note rv-sum">Day total <b>${sum.orders} orders · ${money(sum.gmv)}</b>${
+      nights.some((sr) => sr.baselineRef && Object.keys(sr.billables).length) ? ', opening GMV deducted' : ''}${sum.open ? ` · ${sum.open} not counted` : ''}</p>` : '')
+    + (locked ? viewOnly(TOO_OLD) : '')
+    + (rvBody ? RV_HEAD + rvBody : (rv.offset
       ? '<p class="ab-note" style="margin-top:14px">No records saved for this day.</p>'
       : '<p class="ab-note" style="margin-top:14px">Nothing saved yet today — records appear here as you save them.</p>'))
     + missingHTML;
   $('rv-list').querySelectorAll('.merchant-card[data-mid]').forEach((c) =>
     c.onclick = () => openCapture(c.dataset.mid, 'evening', rv.offset, 'review'));
+  $('rv-list').querySelectorAll('.merchant-card[data-look]').forEach((c) => c.onclick = () => {
+    const sr = look[c.dataset.look];
+    openRecord(sr, locked ? TOO_OLD : sr.recordType === 'baseline'
+      ? "It was deducted from that night's closing. If it is wrong, tell your supervisor."
+      : 'This brand is not in the current brand list. If a figure is wrong, tell your supervisor.');
+  });
+}
+
+/* ---------- one saved record, to look at ----------
+   Everything the server holds on it, as it holds it: figures, photos, who saved it and when, and the notes.
+   Nothing on this screen changes a record. */
+const TOO_OLD = `This day is more than ${REVIEW_MAX_DAYS} days ago and may already be billed. If a figure is wrong or missing, tell your supervisor.`;
+const viewOnly = (why) => `<div class="baseline-banner">${ic('lock')} <b>View only.</b> ${esc(why)}</div>`;
+function openRecord(sr, why) {
+  const shots = [];
+  const shot = (id, title, cls) => (id
+    ? `<img class="${cls} tap" src="${esc(photoUrl(id))}" alt="${esc(title)}" title="Tap to view" data-shot="${shots.push([id, title]) - 1}">`
+    : `<span class="${cls} none">No photo</span>`);
+  const figure = (label, v, text) => `<div class="look-fig"><small>${label}</small><b>${v === '' ? '—' : text(Number(v) || 0)}</b></div>`;
+  const cards = Object.entries(sr.channels).map(([ch, c]) => {
+    const name = chName(ch), wm = (CH_META[ch] || {}).wm;
+    const extras = c.extras || [];
+    const counted = sr.baselineRef && sr.billables[ch];
+    return `<div class="channel-card">
+      <div class="ch-head">${wm ? `<img class="ch-wm" src="${wm}" alt="${esc(name)}">` : `<div class="ch-name">${esc(name)}</div>`}</div>
+      <div class="ch-body">
+        <div class="look-row">${shot(c.photoId, `${name} photo`, 'thumb')}
+          ${figure('Orders', c.orders, String)}${figure('Sales', c.gmv, money)}</div>
+        ${c.noSales ? `<div class="deduct-box">${ic('check')} Declared as no sales that day.</div>` : ''}
+        ${extras.length ? `<p class="ab-note">Summary ${Number(c.summaryOrders)} · ${money(c.summaryGmv)} ＋ ${extras.length} pending · ${money(extras.reduce((t, e) => t + Number(e.gmv || 0), 0))}</p>`
+          + extras.map((e, i) => `<div class="extra-row">${shot(e.photoId, `${name} pending order #${i + 1}`, 'x-thumb')}
+            <span class="x-meta">#${i + 1}${e.orderRef ? ` · ${esc(e.orderRef)}` : ''}<em>1 order</em></span>
+            <b class="look-amt">${money(e.gmv || 0)}</b></div>`).join('') : ''}
+        ${counted ? `<div class="deduct-box">${ic('sun')} Opening GMV deducted: ${Number(c.orders) - Number(counted.orders)} orders · ${money(Number(c.gmv) - Number(counted.gmv))}.
+          Counted: <b>${Number(counted.orders)} orders · ${money(counted.gmv)}</b></div>` : ''}
+        ${notCounted(sr).includes(ch) ? `<div class="mismatch">${ic('alert')} Not counted in the day's GMV: the opening GMV could not be deducted.</div>` : ''}
+      </div></div>`;
+  }).join('');
+  // after a correction the server holds the person who made it, next to the time of the first save
+  const who = esc(sr.staff.replace(/\s*\([^)]*\)$/, ''));
+  const at = `${esc(bizDayLabel(sr.timestamp.slice(0, 10)))}, ${esc(hhmm(sr.timestamp))}`;
+  $('rec-brand').textContent = sr.brand;
+  $('rec-sub').textContent = `${state.site.id} · ${sr.kitchen} · ${bizDayLabel(sr.salesDate)}${sr.recordType === 'baseline' ? ' · ☀️ opening GMV' : ''}`;
+  $('rec-body').innerHTML = `${viewOnly(why)}
+    <div class="m-tags look-tags">${sr.status ? `<span class="tag ${sr.status === 'Operated' ? 'on' : 'off'}">${esc(sr.status)}</span>` : ''}
+      ${sr.edited ? '<span class="tag amend">✏️ amended</span>' : ''}
+      ${sr.billingFlag && sr.billingFlag !== 'OK' ? `<span class="tag flagwarn">${ic('alert')} ${esc(sr.billingFlag)}</span>` : ''}</div>
+    <p class="ab-note">${sr.edited ? `Last changed by ${who} · first saved ${at}` : `Saved by ${who} · ${at}`}</p>
+    ${cards || `<p class="ab-note">No sales figures for “${esc(sr.status)}”.</p>`}
+    ${sr.notes ? `<div class="roster-group">Notes</div><ul class="look-notes">${sr.notes.split('; ').map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}`;
+  $('rec-body').querySelectorAll('[data-shot]').forEach((p) => p.onclick = () => {
+    const [id, title] = shots[p.dataset.shot];
+    showPhoto(photoUrl(id), title, { ch: null, pendingBox: null, lookOnly: true });
+  });
+  const y = window.scrollY;
+  $('btn-record-back').onclick = () => { show('view-review'); window.scrollTo(0, y); };
+  show('view-record');
 }
 
 /* ---------- capture ---------- */
@@ -1830,7 +2067,7 @@ async function openAmendment(a) {
   if (offset < 0) { toast('That request is for a future date — check the phone\'s date'); return; }
   if (offset > 0 && !(state.history[offset] && state.history[offset]._loaded)) {
     toast('Loading that day…');
-    await loadDay(offset);
+    if (!await loadDay(offset)) return;
   }
   const rec = recordsFor(offset)[m.id];
   if (!rec || !rec.saved) { toast(`No saved record for ${a.brand} on ${a.salesDate}`); return; }
@@ -1871,8 +2108,17 @@ async function decideAmend(decision, extra) {
     state.amendments = (state.amendments || []).filter((x) => x.id !== a.id);
     if (cur.offset > 0 && state.history[cur.offset]) delete state.history[cur.offset]._loaded;   // re-read the day next time
     const rec = recordsFor(cur.offset)[cur.m.id];
-    if (decision === 'approve') { if (rec) { delete rec._amendPrev; rec.auditEdited = true; rec.billingFlag = (d.save || {}).billing || rec.billingFlag; } }
-    else restoreAmendOverlay();
+    if (decision === 'approve') {
+      if (rec) {
+        // what was approved is on the server. The record counts as saved, unless something else on the form is not
+        const approved = rec.channels[a.channel];
+        restoreAmendOverlay();
+        const clean = !editedSinceSave(rec);
+        rec.channels[a.channel] = approved;
+        if (clean) rec._savedSig = recSig(rec);
+        rec.auditEdited = true; rec.billingFlag = (d.save || {}).billing || rec.billingFlag;
+      }
+    } else restoreAmendOverlay();
     toast(decision === 'approve' ? `${a.brand} — ${a.salesDate} overwritten ✓ (audit logged)` : `${a.brand} — request rejected`);
     cur.deciding = false; cur.amend = null;
     if ((state.amendments || []).length) openInbox(); else backToChecklist();
@@ -2493,13 +2739,17 @@ function openViewer(ch, x) {
   const src = shot && (shot.photoUrl
     || (shot.photoId ? photoUrl(shot.photoId) : null));
   if (!src) return;
-  state.viewer = { ch, pendingBox: null, lookOnly: x !== undefined };
+  showPhoto(src, x === undefined ? 'Draw a box around the correct number' : `Pending order #${x + 1}`,
+    { ch, pendingBox: null, lookOnly: x !== undefined });
+}
+function showPhoto(src, title, viewer) {
+  state.viewer = viewer;
   const img = $('viewer-img');
   img.style.transform = '';
   img.dataset.zoom = '';
   $('viewer-boxes').style.display = '';
-  $('viewer-stage').classList.toggle('look', state.viewer.lookOnly);
-  $('viewer-title').textContent = x === undefined ? 'Draw a box around the correct number' : `Pending order #${x + 1}`;
+  $('viewer-stage').classList.toggle('look', viewer.lookOnly);
+  $('viewer-title').textContent = title;
   $('viewer-hint').textContent = viewerHint();
   img.onload = placeViewerBoxes;
   img.src = src;
@@ -2653,6 +2903,7 @@ $('viewer-close').onclick = closeViewer;
 function closeViewer() {
   $('rubber-band').classList.add('hidden');
   $('viewer-overlay').classList.add('hidden');
+  $('viewer-img').removeAttribute('src');   // or the next photo opens with this one until it has loaded
   state.viewer = null;
 }
 
@@ -3036,8 +3287,11 @@ async function saveAmend(mid, offset, from) {
     rec._savedSig = sentSig;
     toast(`${m.brand} — ${dayLabel(offset)} saved ✓, audit logged`
       + (bflag === 'NO_BASELINE' ? ' · ⚠ no opening GMV that day' : ''));
-    if (from === 'review') { renderReview(); show('view-review'); }
-    else { backToChecklist(); }
+    Object.values(rv.months).forEach((mo) => { mo.stale = true; });     // their lists are read again
+    if (from === 'review') {
+      if (rv.month && !rv.dayOpen) drawMonth(); else renderReview();     // the list, if it was gone back to meanwhile
+      show('view-review');
+    } else { backToChecklist(); }
   } catch (e) {
     rec.inFlight = false;
     rec.saveError = e.name === 'AbortError' ? 'timed out after 90s' : e.message;
@@ -3528,6 +3782,7 @@ function closeTopLayer() {
   if (closeTopOverlay()) return true;
   if (!$('view-capture').classList.contains('hidden')) { $('btn-capture-back').click(); return true; }
   if (!$('view-inbox').classList.contains('hidden')) { backToChecklist(); return true; }
+  if (!$('view-record').classList.contains('hidden')) { $('btn-record-back').click(); return true; }
   if (!$('view-review').classList.contains('hidden')) { $('btn-review-back').click(); return true; }
   if (!$('view-billing').classList.contains('hidden')) { $('btn-billing-back').click(); return true; }
   if (!$('view-brands').classList.contains('hidden')) { $('btn-brands-back').click(); return true; }
@@ -3540,6 +3795,7 @@ function closeTopLayer() {
   }
   return false;   // checklist or site-picker root — stay put
 }
+history.scrollRestoration = 'manual';   // else the browser moves the page to its own old height after closeTopLayer() has put it right
 history.replaceState({ smartgmv: 'root' }, '');
 history.pushState({ smartgmv: 'trap' }, '');
 window.addEventListener('popstate', () => {
