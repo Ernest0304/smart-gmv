@@ -926,16 +926,22 @@ function resumeSession() {
     renderChannelCards();
     updateSaveBtn();
     show('view-capture');
+  } else if (view === 'view-checker') {
+    showChecker();
   } else {
     backToChecklist();
   }
-  hydrateToday(true);
+  if (!ck.home) hydrateToday(true);           // the round of a site that is only visited is not followed
   liveStart();
-  toast('Welcome back — your unsaved work is still here');
+  if (view === 'view-checker') $('toast').classList.add('hidden');      // it may have something of its own to say there, and "Session expired" would lie on it
+  else toast('Welcome back — your unsaved work is still here');
 }
 
 /* ---------- checklist ---------- */
 async function enterApp() {
+  const stay = checkerStays();
+  if (!stay) ck.home = null;
+  if (ck.staffId && ck.staffId !== state.staff.id) forgetChecker();
   state.reauth = null;
   rememberUser();     // single funnel for PIN verify, PIN claim and registration
   /* The merchant book needs the session. A failure used to be swallowed inside
@@ -950,6 +956,16 @@ async function enterApp() {
       toast(`⚠ Could not load the merchant list (${e.message})`);
     }
   }
+  resetRound();
+  if (stay) showChecker(); else backToChecklist();
+  hydrateToday();
+  liveStart();
+}
+/* Another site, another person or a new business day: everything held for the round before goes.
+   An answer that is still on its way for it is dropped when it arrives: hydrateToday() compares
+   hydrateSeq, a past day finds that its read is forgotten, and a form on its way from the Checker
+   compares state.history, which is a new object from here on. */
+function resetRound() {
   state.merchants = siteMerchants(state.site.id);
   state.records = {};
   state.baselines = {};
@@ -957,15 +973,13 @@ async function enterApp() {
   state.history = {};
   state.amendments = [];        // the previous site's licensee corrections must not follow (review #14)
   resetReview();
+  hydrateSeq += 1;
+  state.hydrating = false;
   state.hydrateError = null;
   state.salesDate = businessDate();
   $('hdr-site').textContent = `${state.site.name} · ${state.site.id}`;
   $('hdr-date').textContent = bizDayLabel(state.salesDate);
   $('hdr-staff').textContent = state.staff.name;
-  renderChecklist();
-  show('view-checklist');
-  hydrateToday();
-  liveStart();
 }
 
 const numOrU = (v) => (v === '' || v === null || v === undefined ? undefined : Number(v));
@@ -1023,7 +1037,7 @@ async function hydrateToday(live = false) {
     // server…" was never shown during the first read (review 25 Sep, #20)
     if (!$('view-checklist').classList.contains('hidden')) renderChecklist();
   }
-  try { await hydrateTodayInner(live); }
+  try { return await hydrateTodayInner(live); }
   finally {
     if (seq === hydrateSeq && !live) {
       state.hydrating = false;
@@ -1034,9 +1048,10 @@ async function hydrateToday(live = false) {
 /* Live round (field feedback 3 Sep): a merchant THIS phone is working on is
    never overwritten by what another phone saved — the checklist only fills in
    cards this phone has not touched (or already saved itself). */
+const onForm = (m) => !!(state.current && state.current.m && state.current.m.id === m.id
+  && !$('view-capture').classList.contains('hidden'));
 function localBusy(m, baseline) {
-  if (state.current && state.current.m && state.current.m.id === m.id
-      && !$('view-capture').classList.contains('hidden')) return true;
+  if (onForm(m)) return true;
   if (baseline) {
     const bm = state.baselineMeta[m.id] || {};
     return !!(bm.inFlight || bm.error || (!bm.saved && baselineHasShots(m)) || (bm.saved && baselineDirty(m.id)));
@@ -1047,48 +1062,82 @@ function recBusy(r) {                          // work on this record that the s
   return !!(r && (r.inFlight || r.saveError || r.draft || (!r.saved && recHasChannelData(r))
     || editedSinceSave(r)));                 // saved, then edited here
 }
-async function hydrateTodayInner(live = false) {
+async function hydrateTodayInner(live = false) {   // -> true when today's records were read
   // the catering entry is not a daily per-site round — nothing to rehydrate
   if (state.site && state.site.id === CATERING_SITE) return;
-  const seq = hydrateSeq;
+  const seq = hydrateSeq, known = answered;
   try {
     const r = await api(`/api/records/today?site=${state.site.id}&date=${state.salesDate}`);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const { records, version } = await r.json();
     if (seq !== hydrateSeq) return;            // logged out or switched site while the read was in flight
     if (version !== undefined) liveVer = version;
+    let waiting = [];
     try {   // pending tenant amendments for this facility — never blocks the round
       const ra = await api(`/api/amendments?site=${state.site.id}`);
-      state.amendments = ra.ok ? ((await ra.json()).amendments || []) : [];
-    } catch { state.amendments = []; }
-    const arrived = [];
+      waiting = ra.ok ? ((await ra.json()).amendments || []) : [];
+    } catch { /* none are shown */ }
+    if (seq !== hydrateSeq) return;            // the same while this second read was
+    if (known !== answered) return hydrateTodayInner(live);   // a save from here was answered meanwhile: these rows can be older than it
+    state.amendments = waiting;
+    // begun on this phone while the first read was on its way
+    const begun = live ? [] : Object.entries(state.records).filter(([, rec]) => recBusy(rec));
+    const open = !live && state.current && !$('view-capture').classList.contains('hidden') ? state.current : null;
+    const arrived = [], theirs = [];
+    let under = null, redraw = false;          // the entry that was found for the form on screen
     records.forEach((sr) => {
       const m = merchantForRow(sr);
       if (!m) return;
       const baseline = sr.recordType === 'baseline';
+      if (open && !open.offset && open.m.id === m.id) {
+        redraw = true;
+        if (baseline === (open.mode === 'baseline')) under = sr;
+      }
       if (live) {
-        if (localBusy(m, baseline)) return;
+        if (localBusy(m, baseline)) {
+          const rec = baseline ? null : state.records[m.id];     // saved, then changed here: the rest of it follows the server
+          const who = rec && rec.saved && !rec.inFlight && !onForm(m) ? onTopOf(rec, serverRecToLocal(sr)) : '';
+          if (who) theirs.push(alreadySaved(m, who, sr.status || 'Operated', rec));
+          return;
+        }
         const had = baseline ? !!(state.baselineMeta[m.id] || {}).saved : merchantDone(m);
         if (!had) arrived.push({ m, who: (sr.staff || '').replace(/\s*\([^)]*\)$/, '') });
       }
       if (baseline) {
+        const bm = state.baselineMeta[m.id] || {};
+        if (bm.inFlight || bm.error || (bm.saved && baselineDirty(m.id))) return;
         state.baselineMeta[m.id] = { recordId: sr.recordId, saved: true,
           savedAt: sr.timestamp || '',
           status: sr.status || 'Operated', savedStatus: sr.status || 'Operated' };
         Object.entries(sr.channels).forEach(([ch, c]) => {
-          state.baselines[`${m.id}:${ch}`] = {
+          const key = `${m.id}:${ch}`;
+          const was = {
             finalOrders: numOrU(c.orders), finalGmv: numOrU(c.gmv),
             photoLink: c.photoLink, photoId: c.photoId || photoIdOf(c.photoLink) };
+          state.baselines[key] = bm.saved ? was : entered(state.baselines[key], was);
         });
       } else {
         state.records[m.id] = serverRecToLocal(sr);
       }
     });
+    begun.forEach(([mid, rec]) => {
+      const was = state.records[mid];
+      if (was === rec) return;                 // nothing on the server
+      state.records[mid] = rec;
+      if (!rec.inFlight) onTopOf(rec, was);
+    });
     renderChecklist();
-    if (live && arrived.length) {
+    if (redraw) redrawForm();
+    if (under) {
+      const shown = open.mode === 'baseline' ? state.baselineMeta[open.m.id] : state.records[open.m.id];
+      toast(alreadySaved(open.m, (under.staff || '').replace(/\s*\([^)]*\)$/, ''), under.status || 'Operated', shown));
+    }
+    if (live && arrived.length && !checkerShown()) {
       const who = [...new Set(arrived.map((a) => a.who).filter((w) => w && w !== state.staff.name))];
       toast(`↻ ${arrived.map((a) => a.m.kitchen).join(', ')} recorded${who.length ? ' by ' + who.join(', ') : ''}`);
     }
+    if (theirs.length) toast(theirs.join(' '));
+    return records;
   } catch (e) {
     if (live) return;                           // a missed refresh is nothing to shout about — next poll
     if (e.expired) return;                      // api() already sent them to the PIN screen and said why
@@ -1096,6 +1145,62 @@ async function hydrateTodayInner(live = false) {
     renderChecklist();
     toast(`⚠ Could not check the server for today's saved records (${e.message})`);
   }
+}
+/* One channel that was begun here (v) before the server's entry (c) was known: what was typed corrects that
+   entry, a new photo or "No sales" takes the place of its reading. Pending orders of both stay, one that both hold
+   only once: the same photo, the same order number, or the same amount where a number could not be read.
+   For an order here that has no amount yet (unsure) that cannot be told: countOnce() looks again when it has one */
+const sameOrder = (a, b) => (a.photoId && a.photoId === b.photoId)
+  || (a.orderRef && b.orderRef ? a.orderRef === b.orderRef : Number(a.gmv) === Number(b.gmv));
+function countOnce(val, order) {
+  const i = order.unsure ? val.extras.findIndex((e) => e.theirs && sameOrder(e, order)) : -1;
+  if (i >= 0) { val.extras.splice(i, 1); order.unsure = false; }      // a second one of the same amount is another order
+  return i >= 0;
+}
+function entered(v, c) {
+  if (!v || v.noSales) return v || c;
+  const mine = Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined));
+  const here = v.extras || [], left = [...here];
+  const theirs = (c.extras || []).filter((a) => {
+    const i = left.findIndex((b) => sameOrder(a, b));
+    return i < 0 || !left.splice(i, 1);
+  }).map((a) => ({ ...a, theirs: true }));
+  here.forEach((b) => { b.unsure = b.gmv === undefined && left.includes(b); });
+  return { ...(v.photoUrl ? {} : c), ...(channelHasData(v) || here.length ? { noSales: false } : {}), ...mine,
+    extras: [...theirs, ...here] };
+}
+/* What was entered here and never saved (rec), on top of the entry the server has by now (was): a channel that was not
+   touched here shows that entry. -> who saved it, '' when this phone knew that entry already */
+function onTopOf(rec, was) {
+  const figures = (sig) => String(sig).replace(/(true|false),\d+,/g, '$1,');       // the count of photos is this phone's own
+  const knew = figures(rec._savedSig) === figures(was._savedSig);                  // merged all the same: a photo can be another one
+  const [status, chans] = JSON.parse(rec._savedSig || '[null,[]]');                // the entry as this phone knew it
+  const parts = (list) => Object.fromEntries(list.map(([ch, ...x]) => [ch, JSON.stringify(x)]));
+  const known = parts(chans), here = parts(JSON.parse(recSig({ ...rec, status: 'Operated' }))[1]);
+  const touched = Object.entries(rec.channels).filter(([ch]) => here[ch] !== known[ch]);
+  rec.channels = { ...was.channels, ...Object.fromEntries(touched.map(([ch, v]) =>
+    [ch, rec.saved || !was.channels[ch] ? v : entered(v, was.channels[ch])])) };
+  if (rec.saved && rec.status === status) rec.status = was.status;
+  // begun before that entry was known: from here on it is a saved entry with a change that is not saved yet
+  if (!rec.draft && !rec.saveError && rec.status === was.status) rec.saved = rec.serverSaved = true;
+  if (rec.saved) Object.assign(rec, { savedAt: was.savedAt, billingFlag: was.billingFlag });
+  rec.recordId = was.recordId;                 // saving corrects that entry
+  rec._savedSig = was._savedSig;
+  return knew ? '' : was.staffName || 'somebody else';
+}
+const alreadySaved = (m, who, status, rec) => `↻ ${m.brand} was already saved${who ? ' by ' + who : ''}`
+  + (status === rec.status ? ' — that entry is shown now, with what you have entered here'
+    : ` as “${status}” — saving replaces that with what is entered here`);
+/* The form on screen, drawn again. The field somebody is typing in keeps its text and the cursor. */
+function redrawForm() {
+  const a = document.activeElement;
+  const field = a && (a.order || /^rf-/.test(a.id)) && a.value ? { id: a.id, order: a.order, text: a.value, at: a.selectionStart } : null;
+  renderStatusChips();
+  renderBaselineBanner();
+  renderChannelCards();
+  updateSaveBtn();
+  const b = field && (field.order ? [...document.querySelectorAll('.x-amt')].find((x) => x.order === field.order) : $(field.id));
+  if (b) { b.value = field.text; b.focus(); b.setSelectionRange(field.at, field.at); }
 }
 /* The poll itself: the facility's save counter is an integer the server keeps
    in memory (no sheet read). Every 20 s while this phone sits on the checklist
@@ -1112,6 +1217,7 @@ async function hydrateTodayInner(live = false) {
    guard asks; "finish the old day first" keeps the old day until that work is
    saved, and the next check rolls over by itself. */
 let dayDeferred = '';                        // the new day the user chose to put off
+let dayStarted = null;                       // settles once the app stands on the new day
 function dayStale() {
   return !!(state.staff && state.token && state.salesDate && businessDate() !== state.salesDate
     && $('view-login').classList.contains('hidden'));
@@ -1129,7 +1235,7 @@ function dayRisks() {
 }
 function startNewDay() {
   dayDeferred = '';
-  enterApp();
+  dayStarted = enterApp();
   toast(`New business day — ${bizDayLabel(state.salesDate)}`);
 }
 function ensureBusinessDate(intent) {       // -> 'current' | 'rolled' | 'asked' | 'deferred'
@@ -1156,8 +1262,16 @@ function ensureBusinessDate(intent) {       // -> 'current' | 'rolled' | 'asked'
 }
 
 const LIVE_MS = 20000;
-let liveVer = null, liveTimer = null, liveBusy = false;
-function noteVersion(resp) { if (resp && typeof resp.version === 'number') liveVer = resp.version; }
+let liveVer = null, liveTimer = null, liveBusy = false, answered = 0;      // answered: saves of tonight's round from this phone
+/* The number that came with the answer of a save. One further on: only that save. Otherwise the next poll reads the
+   day: others saved too, or a poll was faster than the answer and passed over the record that was on its way.
+   Only for a record of the list that is here now: after another site and back, the list was read without it */
+function noteVersion(resp) {
+  answered += 1;
+  if (!resp) return;
+  if (resp.version === liveVer + 1) liveVer = resp.version;
+  else if (resp.version <= liveVer) liveVer = -1;
+}
 async function liveTick() {
   if (CONFIG.demo || !state.staff || !state.site || state.site.id === CATERING_SITE) return;
   if (document.hidden || $('view-checklist').classList.contains('hidden') || state.hydrating || liveBusy) return;
@@ -1167,6 +1281,7 @@ async function liveTick() {
     const r = await api(`/api/records/version?site=${state.site.id}`);
     if (!r.ok) return;
     const { version } = await r.json();
+    if ($('view-checklist').classList.contains('hidden')) return;      // a form or the Checker by now: it reads the day itself
     if (liveVer === null) liveVer = version;
     else if (version !== liveVer) { liveVer = version; await hydrateToday(true); }
   } catch { /* offline for a moment — next tick */ }
@@ -1191,11 +1306,11 @@ function baselineHasShots(m) {
 function saveFailed(rec) { return !!(rec && rec.saveError && !rec.inFlight); }
 function unsavedRecords() {
   const list = [];
-  state.merchants.filter((m) => !m.disabled).forEach((m) => {
+  state.merchants.forEach((m) => {     // disabled ones too: Review and the Checker can still correct their entries
     const r = state.records[m.id];
     if (r && (saveFailed(r) || r.inFlight)) list.push({ m, kind: 'record' });
     const bm = state.baselineMeta[m.id];
-    if (bm && !bm.saved && (bm.error || bm.inFlight)) list.push({ m, kind: 'baseline' });
+    if (bm && (bm.error || bm.inFlight)) list.push({ m, kind: 'baseline' });      // a correction that failed too
   });
   return list;
 }
@@ -1418,6 +1533,7 @@ function logout() {
   state.pinFirst = '';
   state.history = {};
   resetReview();
+  forgetChecker();
   paintPin();
   renderResume();       // the person who just logged out is now the top card
   loginStep('site');
@@ -1428,7 +1544,8 @@ function logout() {
 $('btn-menu').onclick = () => {
   /* Sales reports are permissioned per person (Staff col H, granted by the
      manager). No permission -> no entry; the server 403s regardless. */
-  $('menu-billing').classList.toggle('hidden', !(state.staff && state.staff.reports));
+  ['menu-billing', 'menu-checker'].filter($).forEach((id) =>
+    $(id).classList.toggle('hidden', !(state.staff && state.staff.reports)));
   $('menu-overlay').classList.remove('hidden');
 };
 $('menu-cancel').onclick = () => $('menu-overlay').classList.add('hidden');
@@ -1781,7 +1898,6 @@ function renderMonth(rows) {
     showMonthDay(rv.month, Number(c.dataset.o));
   });
 }
-
 function renderReview() {
   $('rv-sub').textContent = `${state.site.name} · ${state.site.id}${!rv.month ? ''
     : ` · ${rv.dayOpen ? bizDayLabel(dateForOffset(rv.offset)) : monthLabel(rv.month)}`}`;
@@ -2019,9 +2135,16 @@ function findMerchant(mid) { return state.merchants.find((x) => x.id === mid); }
 /* A server row names its merchant by kitchen + brand. When the same brand sits
    twice in one kitchen (two contracts), the row's SFDC id decides — compared on
    the first 15 characters, since ids come as 15 or 18 digits (Oct 2026). A row
-   billed to a renewal id matches neither anchor and falls back to the first. */
+   billed to a renewal id matches neither anchor and falls back to the first.
+   Brands compare without their invisible differences (a word joiner, a double
+   space) and without capitals: a row that is not recognised opens as an empty
+   form, and saving that makes a second row for the same day. */
+const tidy = (brand) => String(brand).replace(/\u2060/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+function merchantsAt(kitchen, brand) {
+  return state.merchants.filter((x) => x.kitchen === kitchen && tidy(x.brand) === tidy(brand));
+}
 function merchantForRow(sr) {
-  const same = state.merchants.filter((x) => x.kitchen === sr.kitchen && x.brand === sr.brand);
+  const same = merchantsAt(sr.kitchen, sr.brand);
   if (same.length > 1 && sr.sfdcId) {
     const exact = same.find((x) => String(x.sfdcId || '').slice(0, 15) === String(sr.sfdcId).slice(0, 15));
     if (exact) return exact;
@@ -2177,6 +2300,7 @@ function openCapture(mid, mode, offset = 0, from = 'checklist') {
 }
 $('btn-capture-back').onclick = () => {
   if (state.current && state.current.from === 'inbox') { restoreAmendOverlay(); openInbox(); return; }
+  if (state.current && state.current.from === 'checker') { showChecker(); return; }
   if (state.current && state.current.from === 'review') { renderReview(); show('view-review'); }
   else { backToChecklist(); }
 };
@@ -2534,19 +2658,27 @@ function wireChannel(card, ch) {
     (rec.expandedExtras = rec.expandedExtras || {})[ch] = true;
     renderChannelCards();
   };
-  card.querySelectorAll('.x-amt').forEach((inp) => inp.oninput = () => {
-    const val = channelValue(ch);
-    const e = val.extras?.[Number(inp.dataset.x)];
-    if (!e) return;
-    const raw = inp.value.trim();
-    const n = Number(raw);
-    const invalid = raw !== '' && (!isFinite(n) || n <= 0);
-    inp.closest('.extra-row').classList.toggle('bad', invalid);
-    e.invalid = invalid;
-    if (!invalid) { e.gmv = raw === '' ? undefined : n; e.edited = true; }
-    const strip = card.querySelector('.total-strip');
-    if (strip) strip.outerHTML = totalStripHTML(ch, val);
-    updateSaveBtn();
+  card.querySelectorAll('.x-amt').forEach((inp) => {
+    const e = inp.order = channelValue(ch).extras[Number(inp.dataset.x)];
+    inp.oninput = () => {
+      const raw = inp.value.trim();
+      const n = Number(raw);
+      const invalid = raw !== '' && (!isFinite(n) || n <= 0);
+      inp.closest('.extra-row').classList.toggle('bad', invalid);
+      e.invalid = invalid;
+      if (!invalid) { e.gmv = raw === '' ? undefined : n; e.edited = true; }
+      const strip = card.querySelector('.total-strip');
+      if (strip) strip.outerHTML = totalStripHTML(ch, channelValue(ch));
+      updateSaveBtn();
+    };
+    inp.onchange = () => {
+      const val = channelValue(ch);
+      if (!countOnce(val, e)) return;
+      markDupRefs(val);
+      renderChannelCards();
+      updateSaveBtn();
+      toast('That order was in the entry already — it counts once');
+    };
   });
   card.querySelectorAll('[data-xview]').forEach((im) => im.onclick = () => openViewer(ch, Number(im.dataset.xview)));
   card.querySelectorAll('[data-xdel]').forEach((b) => b.onclick = () => {
@@ -2636,6 +2768,7 @@ function runExtraction(ctx, ch, jpeg) {     // ctx frozen when the picker opened
   if (viewingCtx(ctx)) { renderChannelCards(); updateSaveBtn(); }
 
   const settle = (patch) => {
+    if (!ctxAlive(ctx)) return;                    // another site or day by now
     const prev = readVal(ctx, ch) || {};
     if ((prev.gen || 0) !== gen) {                 // channel was cleared mid-read
       if (rec) rec.pending = Math.max(0, (rec.pending || 1) - 1);
@@ -2651,7 +2784,7 @@ function runExtraction(ctx, ch, jpeg) {     // ctx frozen when the picker opened
     val.aiOrders = patch.orders; val.aiGmv = patch.gmv;
     writeVal(ctx, ch, val);
     if (rec) rec.pending = Math.max(0, (rec.pending || 1) - 1);
-    if (viewingCtx(ctx)) { renderChannelCards(); updateSaveBtn(); }
+    if (viewingCtx(ctx)) redrawForm();
     else if (!$('view-checklist').classList.contains('hidden')) renderChecklist();
     if (rec && rec.draft && !rec.pending) toast(`${ctx.m.brand} readings ready — tap to confirm 🟡`);
     if (ctx.mode === 'baseline' && !viewingCtx(ctx) && !$('view-checklist').classList.contains('hidden')) renderChecklist();
@@ -2697,13 +2830,14 @@ function runExtraction(ctx, ch, jpeg) {     // ctx frozen when the picker opened
    the AI only fills the amount; a failed read leaves it for manual typing. */
 function runExtraExtraction(ctx, ch, entry) {
   const apply = (patch) => {
-    const val = readVal(ctx, ch);
+    const val = ctxAlive(ctx) && readVal(ctx, ch);
     if (!val || !val.extras || !val.extras.includes(entry)) return;   // removed meanwhile
     if ((val.gen || 0) !== (entry.gen || 0)) return;                  // channel cleared
     Object.assign(entry, patch, { pendingAI: false });
     if (!entry.edited && patch.aiGmv !== undefined && patch.aiGmv !== null) entry.gmv = patch.aiGmv;
+    countOnce(val, entry);
     markDupRefs(val);
-    if (viewingCtx(ctx)) { renderChannelCards(); updateSaveBtn(); }
+    if (viewingCtx(ctx)) redrawForm();
   };
 
   api('/api/extract', {
@@ -3118,7 +3252,7 @@ function adoptLinks(rec, resp) {
      the server echoes that link back (review 25 Sep, #19). */
   Object.values(rec._sent || {}).forEach(({ val, extras }) => {
     if (val && val.photoLink && !val.photoDirty) val.photoUrl = undefined;
-    (extras || []).forEach((e) => { if (e.photoLink && !e.photoDirty) e.photoUrl = undefined; });
+    (extras || []).forEach((e) => { delete e.theirs; if (e.photoLink && !e.photoDirty) e.photoUrl = undefined; });
   });
   Object.entries(resp.photoLinks || {}).forEach(([ch, link]) => {
     const v = (rec._sent[ch] && rec._sent[ch].val) || rec.channels[ch];
@@ -3139,6 +3273,7 @@ function refreshAfterSave(mid) {
     updateSaveBtn();
   }
   if (!$('view-checklist').classList.contains('hidden')) renderChecklist();
+  if (checkerShown()) showChecker();       // it asks for newer figures at once
 }
 
 /* Every record write goes through here: a 90s abort so a stalled upload can't
@@ -3212,11 +3347,19 @@ async function postRecord(payload, path = '/api/records') {
   } finally { clearTimeout(t); }
 }
 
+/* The server finds the opening that is deducted from a closing by the closing's id. So that id follows the
+   opening's, which may have been saved under another spelling of the brand. */
+function closingId(m, offset) {
+  const opening = offset ? ((state.history[offset] || {})._baselines || {})[m.id] : state.baselineMeta[m.id];
+  return opening && opening.recordId ? opening.recordId.replace(/B$/, 'C')
+    : recordIdFor(m, 'closing', dateForOffset(offset));
+}
+
 async function saveRecord(mid) {
   const m = findMerchant(mid);
   const rec = state.records[mid];
   if (!rec || rec.inFlight) return;
-  if (!rec.recordId) rec.recordId = recordIdFor(m, 'closing');
+  if (!rec.recordId) rec.recordId = closingId(m, 0);
   if (!rec.confirmedAt) rec.confirmedAt = nowStamp();   // frozen across retries
   rec.staffName = rec.staffName || state.staff.name;
   rec.inFlight = true;
@@ -3234,7 +3377,7 @@ async function saveRecord(mid) {
       const bflag = resp && (typeof resp.billing === 'string' ? resp.billing : resp.billing && resp.billing.flag);
       if (bflag) rec.billingFlag = bflag;
       adoptLinks(rec, resp || {});
-      noteVersion(resp);
+      if (state.records[mid] === rec) noteVersion(resp);
       if (rec.status !== 'Operated') rec.channels = {};
       rec._savedSig = sentSig;             // edits made while the save was in flight stay "unsaved"
       if (resp && resp.billing === 'NO_BASELINE') {
@@ -3264,7 +3407,7 @@ async function saveAmend(mid, offset, from) {
   const rec = recordsFor(offset)[mid];
   if (!rec || rec.inFlight) return;
   const date = dateForOffset(offset);
-  if (!rec.recordId) rec.recordId = recordIdFor(m, 'closing', date);
+  if (!rec.recordId) rec.recordId = closingId(m, offset);
   if (!rec.confirmedAt) rec.confirmedAt = nowStamp();
   rec.staffName = rec.staffName || state.staff.name;
   rec.inFlight = true;
@@ -3288,15 +3431,17 @@ async function saveAmend(mid, offset, from) {
     toast(`${m.brand} — ${dayLabel(offset)} saved ✓, audit logged`
       + (bflag === 'NO_BASELINE' ? ' · ⚠ no opening GMV that day' : ''));
     Object.values(rv.months).forEach((mo) => { mo.stale = true; });     // their lists are read again
-    if (from === 'review') {
+    // the Checker stays on screen whatever was saved behind it; its form closes unless another one is open by now
+    if (checkerShown() || (from === 'checker' && viewingCtx({ m, mode: 'evening', offset }))) showChecker();
+    else if (from === 'review') {
       if (rv.month && !rv.dayOpen) drawMonth(); else renderReview();     // the list, if it was gone back to meanwhile
       show('view-review');
-    } else { backToChecklist(); }
+    } else if (from !== 'checker') { backToChecklist(); }
   } catch (e) {
     rec.inFlight = false;
     rec.saveError = e.name === 'AbortError' ? 'timed out after 90s' : e.message;
     toast(`❗ ${m.brand} NOT saved — ${rec.saveError}`);
-    updateSaveBtn();
+    if (viewingCtx({ m, mode: 'evening', offset })) updateSaveBtn();
   }
 }
 
@@ -3342,7 +3487,7 @@ async function saveBaseline(mid) {
       meta.saved = true; meta.error = null;
       meta.savedAt = nowStamp();
       meta.savedStatus = bs;
-      noteVersion(resp);
+      if (state.baselineMeta[mid] === meta) noteVersion(resp);
       if (bs !== 'Operated') {
         // any shots on the phone are superseded by the status save
         coreFor(m).forEach((ch) => { delete state.baselines[`${mid}:${ch}`]; });
@@ -3375,7 +3520,7 @@ async function saveBaseline(mid) {
       }
     }
     if (!$('view-checklist').classList.contains('hidden')) renderChecklist();
-    else {
+    else if (!$('view-capture').classList.contains('hidden')) {
       updateSaveBtn();
       // If they're already inside tonight's capture for this merchant, refresh
       // the banner so "saving right now" flips to the deduct message.
@@ -3421,6 +3566,8 @@ $('btn-save').onclick = () => {
   }
   const rec = curRec();
   if (state.site.id === CATERING_SITE) { saveCatering(m.id); return; }
+  // an amount typed a moment ago: Save can be tapped with the cursor still in its field
+  Object.values(rec.channels).forEach((v) => [...(v.extras || [])].forEach((e) => countOnce(v, e)));
   if (offset) {
     if (!coreReady()) return;
     const doAmend = () => saveAmend(m.id, offset, from);
@@ -3436,8 +3583,10 @@ $('btn-save').onclick = () => {
   }
   // Opened from Review's "Today" chip: the edit returns to Review like any other
   // Review edit, never auto-next into tonight's round (review 25 Sep, #15).
+  // The same goes for the Checker.
   const goOn = (said, alwaysSay) => {
     if (from === 'review') { renderReview(); show('view-review'); if (said) toast(said); }
+    else if (from === 'checker') { showChecker(); if (said) toast(said); }
     else afterSaveGo(m.id, 'evening', said, alwaysSay);
   };
   if (!coreReady() && photosCaptured()) {
@@ -3476,19 +3625,21 @@ function askConfirm(title, detail, yesLabel, onYes) {
 const editedSinceSave = (r) => !!(r && r.saved && r._savedSig !== undefined && recSig(r) !== r._savedSig);
 function logoutRisks() {
   const list = unsavedRecords();
-  state.merchants.filter((m) => !m.disabled).forEach((m) => {
+  state.merchants.forEach((m) => {
+    const opens = (x) => x.saved || !m.disabled;      // a disabled licensee is only shown where it has an entry
     const r = state.records[m.id];
-    if (r && !r.inFlight && !saveFailed(r)) {
+    if (r && !r.inFlight && !saveFailed(r) && opens(r)) {
       if (r.draft && !r.saved) list.push({ m, kind: 'draft' });
       // typed but never saved, or saved and changed since — both vanished
       // silently on logout, site switch or a new day
       else if ((!r.saved && recHasChannelData(r)) || editedSinceSave(r)) list.push({ m, kind: 'record' });
     }
     const bm = state.baselineMeta[m.id];
-    if (bm && bm.saved && !bm.inFlight && !bm.error && baselineDirty(m.id)) list.push({ m, kind: 'baseline' });
+    if (bm && !bm.inFlight && !bm.error && (bm.saved ? baselineDirty(m.id) : opens(bm) && baselineHasShots(m))) list.push({ m, kind: 'baseline' });
     Object.entries(state.history).forEach(([off, store]) => {   // Review edits not written back yet
       const h = store && store[m.id];
-      if (h && !h.inFlight && (saveFailed(h) || (!h.saved && recHasChannelData(h)) || editedSinceSave(h))) {
+      if (h && !h.inFlight && opens(h)
+          && (saveFailed(h) || (!h.saved && recHasChannelData(h)) || editedSinceSave(h))) {
         list.push({ m, kind: 'record', day: dayLabel(Number(off)) });
       }
     });
@@ -3498,20 +3649,25 @@ function logoutRisks() {
 /* The guard fronts anything that would destroy unsaved captures. Logging out
    and switching site wipe the same in-memory state, so they share one gate —
    only the verb on the danger button and the action behind it change. */
-let guardProceed = logout;
-function showGuard(risks, dangerLabel, cancelLabel, proceed) {
+let guardProceed = logout, guardStay = () => {};
+function showGuard(risks, dangerLabel, cancelLabel, proceed, stay = () => {}) {
+  guardStay();                               // replaced by another question: that is not a "go on"
   guardProceed = proceed;
+  guardStay = stay;
   $('guard-danger-label').textContent = dangerLabel;
   $('guard-cancel').textContent = cancelLabel;
   $('guard-list').textContent = risks.map((u) =>
     `${u.m.kitchen} ${u.m.brand}${u.day ? ' · ' + u.day : ''}${u.kind === 'baseline' ? ' (opening GMV)' : u.kind === 'draft' ? ' (not confirmed yet — open it and confirm)' : ''}`
   ).join('  ·  ');
+  $('guard-retry').classList.toggle('hidden', !unsavedRecords().length);      // it repeats saves that failed: with none of those it would close the question and do nothing
   $('guard-overlay').classList.remove('hidden');
 }
+const ticksOnWay = () => (window.Checker ? window.Checker.onWay() : 0);      // ticks and reasons the server has not answered yet
 function attemptLogout() {
-  const risks = logoutRisks();
-  if (!risks.length) { logout(); return; }
+  const risks = logoutRisks(), ticks = ticksOnWay();
+  if (!risks.length && !ticks) { logout(); return; }
   showGuard(risks, 'Log out anyway — unsaved data will be lost', 'Stay logged in', logout);
+  if (ticks) $('guard-list').append(`${risks.length ? '  ·  ' : ''}Checker: ${ticks} ${ticks > 1 ? 'ticks' : 'tick'} still being saved`);
 }
 function attemptSiteSwitch() {
   const risks = logoutRisks();
@@ -3536,10 +3692,11 @@ function openSiteSwitch() {
   $('site-overlay').classList.remove('hidden');
 }
 $('site-switch-cancel').onclick = () => $('site-overlay').classList.add('hidden');
-$('guard-cancel').onclick = () => $('guard-overlay').classList.add('hidden');
+$('guard-cancel').onclick = () => { $('guard-overlay').classList.add('hidden'); guardStay(); };
 $('guard-retry').onclick = () => {
   $('guard-overlay').classList.add('hidden');
   unsavedRecords().forEach((u) => (u.kind === 'baseline' ? saveBaseline(u.m.id) : saveRecord(u.m.id)));
+  guardStay();
 };
 $('guard-logout').onclick = () => { $('guard-overlay').classList.add('hidden'); guardProceed(); };
 
@@ -3753,10 +3910,11 @@ loadCatalog().catch(() => {});          // a failure is painted on the site step
    sentinel history entry; each back pop closes the topmost layer and re-arms.
    Leaving is still possible via browser UI; beforeunload guards unsaved work. */
 /* Esc closes the top sheet or viewer (desktop and paired keyboards). It never
-   leaves a screen — that stays the back button's job. */
+   leaves a screen — that stays the back button's job. Heard before the Checker
+   hears it: one Esc must not close a photo and the panel under it. */
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && closeTopOverlay()) e.preventDefault();
-});
+  if (e.key === 'Escape' && closeTopOverlay()) { e.preventDefault(); e.stopPropagation(); }
+}, true);
 function closeTopOverlay() {
   const overlays = [
     ['viewer-overlay', 'viewer-close'], ['pinchange-overlay', 'pc-cancel'],
@@ -3785,6 +3943,10 @@ function closeTopLayer() {
   if (!$('view-record').classList.contains('hidden')) { $('btn-record-back').click(); return true; }
   if (!$('view-review').classList.contains('hidden')) { $('btn-review-back').click(); return true; }
   if (!$('view-billing').classList.contains('hidden')) { $('btn-billing-back').click(); return true; }
+  if (checkerShown()) {
+    if (!(window.Checker && window.Checker.back())) leaveChecker();
+    return true;
+  }
   if (!$('view-brands').classList.contains('hidden')) { $('btn-brands-back').click(); return true; }
   if (!$('view-addbrand').classList.contains('hidden')) { $('btn-addbrand-back').click(); return true; }
   if (!$('view-login').classList.contains('hidden')) {
@@ -3803,7 +3965,7 @@ window.addEventListener('popstate', () => {
   history.pushState({ smartgmv: 'trap' }, '');
 });
 window.addEventListener('beforeunload', (e) => {
-  if (state.staff && typeof logoutRisks === 'function' && logoutRisks().length) {
+  if (state.staff && typeof logoutRisks === 'function' && (logoutRisks().length || ticksOnWay())) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -3935,6 +4097,164 @@ function renderBilling(d) {
 }
 $('menu-billing').onclick = () => { $('menu-overlay').classList.add('hidden'); openBilling(); };
 $('btn-billing-back').onclick = () => { backToChecklist(); };
+
+/* ---------- Checker (menu-only view, same permission as Monthly billing) ----------
+   Every licensee's figures at all sites, for managers. The page is its own files (js/checker-core.js,
+   js/checker.js, css/checker.css), fetched the first time somebody opens it. It gets everything it needs
+   from checkerCtx, and an entry is only ever changed in this app's own capture screen. */
+const ck = { home: null,           // the site the person came from, once a correction led to another one
+             staffId: '' };        // whose figures the page holds
+const checkerShown = () => !!$('view-checker') && !$('view-checker').classList.contains('hidden');
+/* The app also starts over underneath an open Checker, or the form it opened: on a new business day, and
+   after an expired session. Only the same person at the same site finds it again. */
+function checkerStays() {
+  const r = state.reauth;
+  const view = r ? r.view : document.querySelector('.view:not(.hidden)').id;
+  return (view === 'view-checker' || (view === 'view-capture' && state.current.from === 'checker'))
+    && (!r || (r.staffId === state.staff.id && r.siteId === state.site.id));
+}
+function openChecker() {
+  ck.home = null;
+  ck.staffId = state.staff.id;
+  showChecker();
+}
+const checkerFiles = {};
+function checkerFile(name) {          // a file that has arrived is never run twice, one that has not is asked for again
+  return checkerFiles[name] || (checkerFiles[name] = new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = `js/${name}.js?v=${APP_BUILD}`;
+    el.onload = resolve;
+    el.onerror = () => { delete checkerFiles[name]; el.remove(); reject(new Error(`${name} did not load`)); };
+    document.head.appendChild(el);
+  }));
+}
+async function showChecker() {
+  const host = $('view-checker');
+  if (!checkerShown()) show('view-checker');
+  if (!window.Checker) {
+    const say = (html) => {
+      host.innerHTML = `<header class="app-header">
+          <button class="icon-btn" id="btn-checker-back" aria-label="Back">${ic('chevL')}</button>
+          <div class="header-center"><div class="header-site">GMV Checker</div></div>
+          <span class="header-spacer"></span>
+        </header><div class="capture-body">${html}</div>`;
+      $('btn-checker-back').onclick = leaveChecker;
+    };
+    say('<p class="ab-note"><span class="spinner sm"></span> Opening the Checker…</p>');
+    try {
+      await checkerFile('checker-core');
+      await checkerFile('checker');
+    } catch {
+      say(`<p class="ab-note">${ic('alert')} The Checker could not be loaded. Check the connection and try again.</p>
+        <button class="btn-primary" id="ck-retry">Try again</button>`);
+      $('ck-retry').onclick = showChecker;
+      return;
+    }
+    if (!checkerShown()) return;      // gone back while it was loading
+    host.innerHTML = '';
+  }
+  window.Checker.open(host, checkerCtx);
+}
+function forgetChecker() {
+  ck.home = null;
+  ck.staffId = '';
+  if (window.Checker) window.Checker.forget();
+}
+/* Leaving ends at the checklist of the site the person came from. */
+async function leaveChecker() {
+  state.history = { ...state.history };        // a form that is still being opened is not wanted any more
+  if (!ck.home) { backToChecklist(); liveTick(); return; }
+  if (state.site.id !== ck.home.id) {
+    if (!await maySwitchSite() || !checkerShown()) return;
+    state.site = ck.home;
+    rememberUser();
+    resetRound();
+  }
+  ck.home = null;
+  backToChecklist();
+  hydrateToday();                              // a visit read only the day it corrected. Unsaved work stays
+  liveStart();
+}
+function maySwitchSite() {            // unsaved work: the same question as Switch site
+  const risks = logoutRisks();
+  return !risks.length || new Promise((answer) => {
+    showGuard(risks, 'Switch anyway — unsaved data will be lost', 'Stay on this site',
+      () => answer(true), () => answer(false));
+  });
+}
+/* The capture screen at one licensee's day. It opens only after that day was read from the server: an
+   entry nobody told this phone about would come up as an empty form and be saved a second time.
+   -> true: the form is on screen, false: the person stayed. Throws a sentence for the person. */
+async function editFromChecker({ site, kitchen, brand, date, wanted }) {
+  const day = ensureBusinessDate();
+  if (day === 'asked') return false;
+  if (day === 'rolled') await dayStarted;
+  const today = businessDate();
+  let offset = offsetForDate(date);
+  if (offset < 0) throw new Error(`This phone is still on ${bizDayLabel(state.salesDate)}, a later day cannot be opened yet`);
+  if (offset > REVIEW_MAX_DAYS) throw new Error(`Only entries of the last ${REVIEW_MAX_DAYS} days can be corrected`);
+  if (state.catalogError) throw new Error('The licensee list has not been loaded — go back to the checklist and tap Try again');
+  if (site !== state.site.id) {
+    const target = DATA.sites.find((s) => s.id === site);
+    if (!target) throw new Error(`${site} is not in the list of sites`);
+    if (!await maySwitchSite() || !checkerShown()) return false;
+    ck.home = ck.home || state.site;
+    state.site = target;
+    resetRound();
+    offset = offsetForDate(date);     // the round left behind may still have been the day before's
+  } else {
+    // what Review or an earlier tap is still waiting for must not replace the day under the form
+    state.history = { ...state.history };
+    resetReview();
+  }
+  const book = state.history;
+  const read = { error: 'no answer' };
+  let t;
+  const tooLong = new Promise((done) => { t = setTimeout(done, 90000); });
+  await Promise.race([offset ? readRows(read, date, date) : hydrateToday(!state.hydrating).then((rows) => { read.rows = rows; }), tooLong]);
+  clearTimeout(t);
+  if (state.history !== book || businessDate() !== today) return false;   // the app went on to something else
+  if (!state.token) throw expiredError();
+  if (!checkerShown() || !wanted()) return false;
+  const { rows } = read;
+  if (!rows) throw new Error(`${bizDayLabel(date)} could not be read from the server${offset ? ` (${read.error})` : ''}. Try again in a moment`);
+  if (offset) fillDay(offset, rows);
+  const saved = recordsFor(offset);
+  const same = merchantsAt(kitchen, brand);
+  const m = same.find((x) => saved[x.id] && saved[x.id].saved) || same.find((x) => !x.disabled) || same[0];
+  if (!m) throw new Error(`${brand} is not in the app's list for ${state.site.name}, so this entry cannot be opened here`);
+  const mine = saved[m.id], row = rows.filter((sr) => sr.recordType !== 'baseline' && merchantForRow(sr) === m).pop();
+  const who = row && recBusy(mine) && !mine.inFlight ? onTopOf(mine, serverRecToLocal(row)) : '';
+  openCapture(m.id, 'evening', offset, 'checker');
+  if (who) toast(alreadySaved(m, who, row.status || 'Operated', mine));
+  return !$('view-capture').classList.contains('hidden');
+}
+async function checkerCall(path, opts) {
+  const lost = (e) => { throw e && e.expired ? e : new Error('No answer from the server. Check the connection and try again'); };
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 90000);      // as postRecord: nothing waits for good
+  try {
+    const r = await api(path, { ...opts, signal: ctrl.signal }).catch(lost);
+    const d = await r.json().catch(() => (r.ok ? lost() : {}));
+    if (!r.ok) throw Object.assign(new Error(detailText(d, `HTTP ${r.status}`)), { status: r.status });
+    return d;
+  } finally { clearTimeout(t); }
+}
+const checkerCtx = {
+  build: APP_BUILD,
+  load: ({ v = '', old = '' }) => checkerCall(`/api/checker?v=${encodeURIComponent(v)}&old=${encodeURIComponent(old)}`),
+  photos: async ({ licensee, date }) =>
+    (await checkerCall(`/api/checker/photos?licensee=${encodeURIComponent(licensee)}&date=${date}`)).entries,
+  photoUrl,
+  photo: (url, title) => showPhoto(url, title, { pendingBox: null, lookOnly: true }),
+  edit: editFromChecker,
+  mark: (mark) => checkerCall('/api/checker/marks', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mark) }),
+  home: leaveChecker,
+  say: toast,                                                                     // seen over every view of the app
+  saving: () => Object.values(state.records).some((r) => r.inFlight),             // an entry of tonight is on its way
+};
+if ($('menu-checker')) $('menu-checker').onclick = () => { $('menu-overlay').classList.add('hidden'); openChecker(); };
 
 /* ---------- catering save (own endpoint: log tab + scoped merge) ---------- */
 async function saveCatering(mid) {

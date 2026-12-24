@@ -226,7 +226,7 @@ body {
 
 /* ---------- Menu sheet ---------- */
 .overlay { position: fixed; inset: 0; background: rgba(15,16,18,.55); z-index: 60; display: flex; flex-direction: column; justify-content: flex-end; }
-.menu-sheet { background: var(--card); border-radius: 20px 20px 0 0; padding: 14px 16px calc(20px + env(safe-area-inset-bottom)); max-width: 480px; margin: 0 auto; width: 100%; }
+.menu-sheet { background: var(--card); border-radius: 20px 20px 0 0; padding: 14px 16px calc(20px + env(safe-area-inset-bottom)); max-width: 480px; margin: 0 auto; width: 100%; max-height: 100%; overflow-y: auto; }
 .menu-item {
   display: flex; align-items: center; gap: 12px; width: 100%; padding: 16px 14px;
   border: none; background: none; font-size: 16px; font-weight: 700; color: var(--ink);
@@ -1247,8 +1247,8 @@ button, input, select, .chip, .merchant-card, .staff-btn, .site-btn,
   #view-billing .merchant-card > div[style*="text-align:right"] { display: contents; }
   #view-billing .m-kitchen { grid-area: kit; }
   /* a billing line is identified by its brand: let a long name take a second
-     line rather than end in an ellipsis (SG names run long — 'Fish Your Youth
-     Rice & Noodles'); the money column keeps to the top line beside it */
+     line rather than end in an ellipsis (SG names run long);
+     the money column keeps to the top line beside it */
   #view-billing .m-name { grid-area: name; white-space: normal; overflow: visible;
     text-overflow: clip; overflow-wrap: anywhere; line-height: 1.25; }
   #view-billing .m-tags { grid-area: meta; margin-top: 0; justify-content: flex-start; }
@@ -1314,4 +1314,20 @@ button, input, select, .chip, .merchant-card, .staff-btn, .site-btn,
   /* a 360px phone leaves the table 263px: two 7-figure platforms with 5-digit
      order counts measured 281px and ran past the card edge */
   #view-billing .progress-card .bl-split { column-gap: 8px; font-size: 12px; letter-spacing: -.01em; }
+}
+
+/* ---------- Checker ----------
+   js/checker.js draws the page inside #view-checker, with a stylesheet of its
+   own (css/checker.css). Here it only gets rid of what .view does to every
+   other screen, at any width. isolation: whatever the page stacks stays under
+   the app's sheets, photo viewer and toast. */
+#view-checker { display: block; max-width: none; margin: 0; padding: 0; isolation: isolate; }
+/* until the page is there: its note stands under the header like the rest of the app */
+#view-checker .capture-body { max-width: 1212px; margin: 0 auto; }
+#view-checker .btn-primary { max-width: 420px; margin-top: 10px; }
+/* a panel covers the page on a phone: only the panel scrolls */
+@media screen and (max-width: 719px) { body.ck-locked { overflow: hidden; } }
+@media print {
+  body { background: #fff; }
+  .overlay, .toast { display: none; }
 }
