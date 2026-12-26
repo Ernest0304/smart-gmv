@@ -3960,9 +3960,22 @@ function closeTopLayer() {
 history.scrollRestoration = 'manual';   // else the browser moves the page to its own old height after closeTopLayer() has put it right
 history.replaceState({ smartgmv: 'root' }, '');
 history.pushState({ smartgmv: 'trap' }, '');
+/* After a swipe back, Safari on an iPhone keeps a picture over the page, a blank one as a rule, for up to 3 seconds, until two things
+   are true: something has happened in the entry it went to before a new one is pushed, hence the replaceState(); and the page has more
+   than half as many boxes as when that entry was left, maybe on a much longer screen, hence 30,000 that nobody sees. They are not
+   display:none, which makes no boxes, and stay for two animation frames: after one, Safari has not drawn them yet. What holds them
+   stays for good: put in anew on every way back, with the keyboard still going down, it left the title bar in the middle of the screen. */
+const unseen = document.createElement('div');
+unseen.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;content-visibility:hidden';
+document.body.append(unseen);
 window.addEventListener('popstate', () => {
   closeTopLayer();
+  history.replaceState({ smartgmv: 'root' }, '');
   history.pushState({ smartgmv: 'trap' }, '');
+  const boxes = document.createElement('div');
+  boxes.innerHTML = '<i></i>'.repeat(30000);
+  unseen.append(boxes);
+  requestAnimationFrame(() => requestAnimationFrame(() => boxes.remove()));
 });
 window.addEventListener('beforeunload', (e) => {
   if (state.staff && typeof logoutRisks === 'function' && (logoutRisks().length || ticksOnWay())) {
