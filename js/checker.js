@@ -191,7 +191,7 @@ window.Checker = (() => {
   /* how much of the two falls into a period, for the licensees let through. who, at: whose and where it is */
   function extras(from, to, only = () => true) {
     const odd = { gmv: 0, orders: 0, n: 0, who: [] },
-      dine = { gmv: 0, orders: 0, n: 0, month: '', at: [] };
+      dine = { gmv: 0, orders: 0, n: 0, of: [], at: [] };
     ODD.filter(only).forEach((l) => {
       const r = C.range({ from, to, licensee: l.i });
       odd.n += r.n;
@@ -200,17 +200,20 @@ window.Checker = (() => {
       if (r.n) odd.who.push(l);
     });
     DINE.forEach((x) => {
-      if (x.date >= from && x.date <= to && only(x.lic)) {
+      // who is typed in by hand is out already, with the whole entry
+      if (x.date >= from && x.date <= to && only(x.lic) && !x.lic.irregular) {
         dine.gmv = C.r2(dine.gmv + x.gmv);
         dine.orders += x.orders;
-        dine.month = C.monthOf(x.date);
+        dine.of.push(x);
         dine.at.push(C.siteName[x.lic.site]);
       }
     });
     return { odd, dine };
   }
   const once = (a) => listOf([...new Set(a)]);
-  const whose = (...xs) => once(xs.flatMap((x) => x.odd.who.map((l) => l.brand)));
+  const LUMP = 'the monthly dine-in';
+  const whose = (...xs) => once(xs.flatMap((x) => x.odd.who.map((l) => l.brand)).sort());
+  const takenOut = (xs, lump) => listOf([whose(...xs), lump ? LUMP : ''].filter(Boolean));
   /* two totals against each other. p: the change to show first; bent: the plain change differs from it by a point or more, because of `why`. Dine-in is taken out when one side has it and the other has not, or next to nothing: that of April came without its orders */
   function versus(m, now, was, x, y) {
     const dx = x.dine[m],
@@ -219,10 +222,8 @@ window.Checker = (() => {
       raw = change(now, was),
       fair = change(now - x.odd[m] - (late ? x.dine[m] : 0), was - y.odd[m] - (late ? y.dine[m] : 0));
     const bent = fair != null && (raw == null || Math.abs(raw - fair) >= 0.01),
-      why = [
-        x.odd[m] || y.odd[m] ? whose(x, y) : '',
-        late ? F.mon((dx > dy ? x : y).dine.month) + '\u2019s dine-in' : '',
-      ]
+      months = [...y.dine.of, ...x.dine.of].filter((e) => e[m]).map((e) => F.mon(C.monthOf(e.date)) + '\u2019s'),
+      why = [x.odd[m] || y.odd[m] ? whose(x, y) : '', late ? once(months) + ' dine-in' : '']
         .filter(Boolean)
         .join(' and ');
     return { p: bent || fair == null ? fair : raw, raw, bent, why, late };
@@ -467,11 +468,11 @@ window.Checker = (() => {
   const licPage = (i) => url(Object.assign({}, SHUT, { page: 'licensees', lic: i, q: '', span: '', from: '', to: '' }));
 
   /* ---------- what one cell means ---------- */
-  /* how strong its colour is: the delivery of the day against a usual one */
+  /* how strong its colour is: the delivery of the day against a usual one. Without a usual day it is the one in the middle, and .plain has the legend say so */
   function level(m, c, l, d) {
     if (!(c[m] > 0)) return 0;
     const u = usual(l, m, d);
-    if (!u) return 3;
+    if (!u) return '3 plain';
     const r = c['d' + m] / u;
     return r < 0.5 ? 1 : r < 0.8 ? 2 : r <= 1.25 ? 3 : r < 2 ? 4 : 5;
   }
@@ -1361,7 +1362,7 @@ window.Checker = (() => {
     if (st.k === 'dup') e.textContent = c.n;
     return e;
   }
-  function legend(m, night, from) {
+  function legend(m, night, from, plain) {
     const k = (cls, t) => h('span', null, h('i', { class: 'c ' + cls }, cls === 'dup' ? '2' : null), t);
     return h(
       'div',
@@ -1381,6 +1382,7 @@ window.Checker = (() => {
               ),
               'twice its own usual day, or more',
             ),
+            plain ? k('l3', 'No usual day known') : null,
           ],
       k('look', 'Needs a look'),
       k('l3 said', 'Checked, with a reason'),
@@ -1540,7 +1542,7 @@ window.Checker = (() => {
         h('span', { class: 'sp' }),
         h('span', { class: 'sw2' }, metricSeg(), typeSeg()),
       ),
-      legend(m, night, from),
+      legend(m, night, from, !!$('.plain', body)),
       body,
     );
   }
@@ -1657,7 +1659,12 @@ window.Checker = (() => {
             ),
           )
         : null,
-      legend(m, night, from),
+      legend(
+        m,
+        night,
+        from,
+        grid.some((x) => x.some((e) => e.matches('.plain'))),
+      ),
       cur
         ? h(
             'div',
@@ -3091,7 +3098,7 @@ window.Checker = (() => {
     return e;
   }
   const saidKey = () => h('span', null, h('i', { class: 'c said-c' }), 'Checked, with a reason');
-  const tableKey = (m, night, from, twice) => {
+  const tableKey = (m, night, from, twice, plain) => {
     const k = (cls, t, x) => h('span', null, h('i', { class: 'c ' + cls }, x), t);
     return h(
       'div',
@@ -3110,6 +3117,7 @@ window.Checker = (() => {
               ),
               'twice or more',
             ),
+            plain ? k('a3', 'No usual day known') : null,
             k('tx', 'No sales', '0'),
             k('tx', 'Not operated', '–'),
           ],
@@ -3189,7 +3197,10 @@ window.Checker = (() => {
       set('--dw', d);
       set('--nw', nw);
       if (lead) set('--mw', lead / K);
-      f.style.scrollPadding = `${$('thead', t).offsetHeight + ($('.tot', t) ? $('.tot', t).offsetHeight : 0)}px 0 0 ${nw + still}px`;
+      const tall = (sel) => ($(sel, t) ? $(sel, t).offsetHeight : 0),
+        top = tall('thead') + tall('.tot');
+      set('--at', top);
+      f.style.scrollPadding = `${top + tall('.h')}px 0 0 ${nw + still}px`;
       if (moves)
         f.append(
           h(
@@ -3559,7 +3570,7 @@ window.Checker = (() => {
         h(
           'section',
           { class: 'card', 'aria-label': 'Every day' },
-          tools(csv, tableKey(m, run, rf, !!$('td.dup', frame))),
+          tools(csv, tableKey(m, run, rf, !!$('td.dup', frame), !!$('td.plain', frame))),
           frame,
           notes.length
             ? h(
@@ -3681,7 +3692,16 @@ window.Checker = (() => {
             sub.filter(Boolean).map((t) => h('div', null, t)),
           ),
         ),
-      big = (v, col) => h('div', Object.assign({ class: 'v', 'data-type': s.type }, fig(name, col, m, v)), show(m, v));
+      unit = (v) =>
+        m === 'gmv' || v == null
+          ? null
+          : h(
+              'small',
+              null,
+              ' ' + (Math.round(v) === 1 ? { n: 'entry', orders: 'order' }[m] : METRIC[m].toLowerCase()),
+            ),
+      big = (v, col) =>
+        h('div', Object.assign({ class: 'v', 'data-type': s.type }, fig(name, col, m, v)), show(m, v), unit(v));
     /* this week so far, against the same days of the week before */
     const f0 = C.addDays(W[9].from, -7),
       t0 = C.addDays(LAST, -7),
@@ -3709,7 +3729,7 @@ window.Checker = (() => {
       xs = full.map((j) => extras(W[j].from, W[j].to, only)),
       ex = xs.reduce((t, x) => t + x.odd[m] + x.dine[m], 0),
       lift = !byHand && ten && ex / sum >= 0.01;
-    const lifts = [xs.some((x) => x.odd[m]) ? whose(...xs) : '', xs.some((x) => x.dine[m]) ? 'the dine-in' : '']
+    const lifts = [xs.some((x) => x.odd[m]) ? whose(...xs) : '', xs.some((x) => x.dine[m]) ? LUMP : '']
       .filter(Boolean)
       .join(' and ');
     /* what the stars in the table mean */
@@ -3923,7 +3943,7 @@ window.Checker = (() => {
           { class: 'cards' },
           whole(W[a])
             ? card(
-                'Last full week, ' + span(W[a].from, W[a].to),
+                (C.addDays(W[a].to, 7) <= lastDone() ? 'Week of ' : 'Last full week, ') + span(W[a].from, W[a].to),
                 big(all.vals[a][m], W[a].key),
                 byHand
                   ? ['typed in by hand now and then']
@@ -3946,6 +3966,7 @@ window.Checker = (() => {
                   : null,
               ),
               show(m, byHand ? null : ten),
+              unit(byHand ? null : ten),
             ),
             byHand
               ? ['typed in by hand now and then']
@@ -4005,23 +4026,34 @@ window.Checker = (() => {
   }
 
   /* ---------- monthly report ---------- */
-  /* what bends a comparison of period a with period b, in words */
-  function starText(X, a, b) {
+  /* what bends a comparison of period a with period b, in words. only: the licensees of the report */
+  function starText(X, a, b, only) {
     const odd = [
         [a, X.x],
         [b, X.y],
       ]
         .filter(([, e]) => e.odd.gmv)
-        .map(([q, e]) => F.mon(q.m) + ' holds ' + money(e.odd.gmv))
+        .map(([q, e]) => {
+          const more = extras(q.from, C.monthEnd(q.m), only).odd.gmv > e.odd.gmv; // on a later day of that month than those compared
+          return (more ? span(q.from, q.to) : F.mon(q.m)) + ' holds ' + money(e.odd.gmv);
+        })
         .join(' and '),
       out = odd ? [odd + ' typed in for ' + whose(X.x, X.y)] : [];
     if (X.gmv.late) {
-      const [lacks, has, e] = X.x.dine.gmv ? [b, a, X.x] : [a, b, X.y];
+      const [lacks, has, e] = X.x.dine.gmv > X.y.dine.gmv ? [b, a, X.x] : [a, b, X.y],
+        there = (l) => only(l) && e.dine.at.includes(C.siteName[l.site]),
+        some = extras(lacks.from, lacks.to, there).dine.gmv,
+        rest = dineIn(C.addDays(lacks.to, 1), C.monthEnd(lacks.m), there).map((x) => dm(x.date)); // booked on a later day of that month than those compared
       out.push(
-        F.mon(lacks.m) +
-          ' has no dine-in from ' +
+        (rest.length ? span(lacks.from, lacks.to) : F.mon(lacks.m)) +
+          (some ? ' has only ' + money(some) + ' of dine-in from ' : ' has no dine-in from ') +
           once(e.dine.at) +
-          ' yet (' +
+          (rest.length
+            ? ', ' + (some ? 'the rest' : 'that') + ' of ' + F.mon(lacks.m) + ' is booked on ' + listOf(rest)
+            : some
+              ? ' so far'
+              : ' yet') +
+          ' (' +
           span(has.from, has.to) +
           ': ' +
           money(e.dine.gmv) +
@@ -4030,24 +4062,31 @@ window.Checker = (() => {
           ')',
       );
     } else if (X.orders.late) {
-      const [few, more, e] = X.x.dine.orders > X.y.dine.orders ? [b, a, X.x] : [a, b, X.y];
+      const [few, more, e, some] =
+        X.x.dine.orders > X.y.dine.orders ? [b, a, X.x, X.y.dine.orders] : [a, b, X.y, X.x.dine.orders];
       out.push(
         'the dine-in of ' +
           F.mon(few.m) +
-          ' was entered without its orders (' +
+          (some
+            ? ' was entered with only ' + plural(some, 'order', 'orders') + ' ('
+            : ' was entered without its orders (') +
           F.mon(more.m) +
           ': ' +
           F.int(e.dine.orders) +
           ')',
       );
     }
-    return out.join('; ') + '. Without ' + (out.length > 1 ? 'both' : 'it') + ': ';
+    return out.join('; ').replace(/^t/, 'T') + '. Without ' + (out.length > 1 ? 'both' : 'it') + ': ';
   }
-  const bothOf = (X) =>
-    ['gmv', 'orders']
-      .filter((m) => X[m].p != null)
-      .map((m) => (m === 'gmv' ? 'GMV ' : 'orders ') + pct(X[m].p))
+  /* the changes with a star, without everything the note names: a dine-in that only the orders lack is then out of the GMV as well */
+  const bothOf = (X) => {
+    const late = X.gmv.late || X.orders.late,
+      less = (m, t, e) => t[m] - e.odd[m] - (late ? e.dine[m] : 0);
+    return ['gmv', 'orders']
+      .filter((m) => X[m].bent)
+      .map((m) => (m === 'gmv' ? 'GMV ' : 'orders ') + pct(change(less(m, X.p, X.x), less(m, X.q, X.y))))
       .join(', ');
+  };
   function monthly(s) {
     const m3 = reportMonth(s.date),
       m2 = C.addMonths(m3, -1),
@@ -4153,7 +4192,7 @@ window.Checker = (() => {
             v: a,
             f,
             bent: isFinite(f) && Math.abs(f / a - 1) >= 0.02,
-            why: [whose({ odd: e.odd }), e.dine.gmv ? 'dine-in' : ''].filter(Boolean).join(' and '),
+            e,
           };
         });
         const chg = (k, X, m) => {
@@ -4195,34 +4234,38 @@ window.Checker = (() => {
             key[k],
             'avg',
             a.v,
-            hand ? BY_HAND : a.bent ? F.money2(a.f) + ' without ' + a.why : null,
+            hand ? BY_HAND : a.bent ? F.money2(a.f) + ' without ' + takenOut([a.e], a.e.dine.gmv) : null,
           );
         });
         /* the stars in words, below the table */
         const bent = (X) => !hand && (X.gmv.bent || X.orders.bent),
           mean = listOf(avg.map((a, j) => (a.bent ? F.money2(a.f) + ' in ' + F.mon(months[j]) : null)).filter(Boolean)),
+          bends = avg.filter((a) => a.bent).map((a) => a.e),
+          less = takenOut(
+            bends,
+            bends.some((e) => e.dine.gmv),
+          ),
+          front = ' for ' + F.mon(m3) + ' against ' + F.mon(m2),
           back = ' for ' + F.mon(m2) + ' against ' + F.mon(m1);
         if (site) {
-          const t = [
-            bent(late) && bothOf(late),
-            bent(early) && bothOf(early) + back,
-            mean && 'average order ' + mean,
-          ].filter(Boolean);
-          if (t.length) bySite.push(site + ' without dine-in: ' + t.join(', ') + '.');
-        } else {
-          const why = bent(late) ? starText(late, A, B) : '',
-            whyE = bent(early) ? starText(early, whole(m2), whole(m1)) : '',
-            once = why && why === whyE; // the same reason for both changes is told once
-          if (why)
-            overall.push(
-              why +
-                bothOf(late) +
-                (once ? ' for ' + F.mon(m3) + ' against ' + F.mon(m2) + '; ' + bothOf(early) + back : '') +
-                (mean ? ', average order ' + mean : '') +
-                '.',
+          /* the changes and the average order can leave out different things: each stands behind the names of those */
+          const left = (X) => takenOut([X.x, X.y], X.gmv.late || X.orders.late),
+            t = new Map(),
+            say = (names, what) => t.set(names, (t.get(names) || []).concat(what));
+          if (bent(late)) say(left(late), bothOf(late) + front);
+          if (bent(early)) say(left(early), bothOf(early) + back);
+          if (mean) say(less, 'average order ' + mean);
+          if (t.size)
+            bySite.push(
+              site + [...t].map(([names, what]) => ' without ' + names + ': ' + what.join(', ')).join(';') + '.',
             );
-          else if (mean) overall.push('Average order without what was typed in by hand: ' + mean + '.');
+        } else {
+          const why = bent(late) ? starText(late, A, B, only) : '',
+            whyE = bent(early) ? starText(early, whole(m2), whole(m1), only) : '',
+            once = why && why === whyE; // the same reason for both changes is told once
+          if (why) overall.push(why + bothOf(late) + front + (once ? '; ' + bothOf(early) + back : '') + '.');
           if (whyE && !once) overall.push(whyE + bothOf(early) + back + '.');
+          if (mean) overall.push('Average order without ' + less + ': ' + mean + '.'); // it can leave out more than what bends the changes
         }
         /* the same row for the export, changes in percent with one decimal */
         const per = (V) => (V.raw == null || hand ? '' : (100 * V.raw).toFixed(1).replace(/^-0\.0$/, '0.0')),
@@ -4265,9 +4308,21 @@ window.Checker = (() => {
                 .join(', ') +
               '.'
             : '',
+        /* months from the old history: the total of a site is the one typed there. It can hold more than the rows: licensees that had left, and at
+         least one that is still here had no figure there */
+        gone =
+          ty === 'all'
+            ? months
+                .map((m, j) => [m, total.vals[j].gmv - rows.K[0].vals[j].gmv - rows.CR[0].vals[j].gmv])
+                .filter(([m, v]) => m < TYPED && v >= 1)
+            : [],
+        left = gone.length
+          ? listOf(gone.map(([m, v], j) => F.mon(m) + (j ? ' ' : ' holds ') + money(v))) +
+            ' of licensees without a figure of their own in the old GMV Checker. That is in its site totals, but not in the two tables above.'
+          : '',
         th = (list) =>
           list.map((k) => h('th', { scope: 'col', class: cls(k, list).replace(/ ?cg/, '') || null }, top[k]));
-      if (text || means) remarks.push(title + ': ' + [text, means].filter(Boolean).join(' '));
+      if (text || means || left) remarks.push(title + ': ' + [text, means, left].filter(Boolean).join(' '));
       return h(
         'section',
         { class: 'card rep', 'aria-label': title },
@@ -4303,7 +4358,9 @@ window.Checker = (() => {
             h('tfoot', null, last),
           ),
         ),
-        text || means ? h('p', { class: 'fn' }, [text && '* ' + text, means].filter(Boolean).join(' ')) : null,
+        text || means || left
+          ? h('p', { class: 'fn' }, [text && '* ' + text, means, left].filter(Boolean).join(' '))
+          : null,
       );
     };
     const tile = (ty, label) => {
@@ -4485,7 +4542,7 @@ window.Checker = (() => {
     const note = s.q
       ? 'Before Apr 2026 the figures are the ones typed in the old GMV Checker. Licensees that had left were taken out of them.'
       : s.type === 'all'
-        ? 'Before Apr 2026 the site totals are the ones typed in the old GMV Checker. They can be higher than the rows together, because licensees that had left were taken out of the rows.'
+        ? 'Before Apr 2026 the site totals are the ones typed in the old GMV Checker. They can be higher than the rows together, for example because licensees that had left were taken out of the rows.'
         : 'Before Apr 2026 the totals add up the rows. Licensees that had left were taken out of the old GMV Checker, so they are not in them.';
     return [
       h(
@@ -4596,6 +4653,57 @@ window.Checker = (() => {
   }
   const axMoney = (v) =>
     v >= 1e6 ? '$' + v / 1e6 + 'M' : v >= 1e4 ? '$' + v / 1e3 + 'k' : '$' + v.toLocaleString('en-SG');
+  /* The figures over the bars. bars: [middle, top, text], each bw wide, without a text where no figure is wanted. They are drawn after all bars
+   and lines, so that nothing hides a part of them. Each stands right over its own bar; of two that would touch each other the one over the
+   higher bar goes up, one line at most. A figure without such a place is left out, and so is one that would lie on a higher bar beside its
+   own, over more than the edge, or over one whose own figure found no place: there it would be read as that bar's. A press on the bar
+   still tells it. The scale left of L is kept clear. up: how far they then reach over the top of the chart. link: a finger is wider than a
+   day, so on a figure it opens the day of that figure; a mouse goes through to the day below. behind: does a line from x1 to x2 at the
+   height y touch a figure, or end so near before it that it is read as a minus sign */
+  function overBars(L, bw, bars) {
+    const without = new Set();
+    let set, unclear;
+    do {
+      set = [];
+      bars
+        .filter((b) => b[2] && !without.has(b))
+        .sort((a, b) => b[1] - a[1])
+        .forEach((bar) => {
+          const [middle, top, text, link] = bar;
+          const half = 3.65 * text.length - (text.includes('.') ? 2 : 0),
+            x = Math.max(middle, L - 6 + half),
+            on = (y) => set.filter((f) => Math.abs(f.x - x) < f.half + half + 2 && Math.abs(f.y - y) < 11),
+            own = top - 5,
+            y = Math.min(own, ...on(own).map((f) => f.y - 12)),
+            beside = bars.some((b) => b[0] !== middle && Math.abs(b[0] - x) < half + bw / 3 && b[1] < own + 2.5);
+          if (own - y < 13 && !on(y).length && !beside) set.push({ x, y, half, top, text, link, bar });
+        });
+      unclear = set.find((f) =>
+        bars.some(
+          (b) =>
+            b[2] &&
+            b[2] !== f.text &&
+            b[1] < f.top &&
+            Math.abs(b[0] - f.x) < f.half + bw / 3 &&
+            !set.some((g) => g.bar === b),
+        ),
+      );
+      if (unclear) without.add(unclear.bar);
+    } while (unclear); // each turn leaves one out: it comes to an end
+    return {
+      up: Math.max(0, ...set.map((f) => 9 - f.y)),
+      behind: (x1, x2, y) =>
+        set.some((f) => x1 < f.x + f.half + 2 && x2 > f.x - f.half - 5 && Math.abs(f.y - 4 - y) < 8),
+      el: sv(
+        'g',
+        { class: 'over', 'aria-hidden': 'true' },
+        set.map((f) => {
+          const at = { x: f.x, y: f.y, 'text-anchor': 'middle', style: 'fill:var(--ink);font-weight:600' };
+          return f.link ? sv('a', f.link, sv('text', at, f.text)) : sv('text', at, f.text);
+        }),
+      ),
+    };
+  }
   /* GMV per month since Nov 2024 */
   function monthChart(l, w) {
     const H = C.history(l.i),
@@ -4603,7 +4711,7 @@ window.Checker = (() => {
       L = 46,
       B = 34,
       hh = 210,
-      Tp = 24,
+      Tp = small ? 24 : 30, // above the highest bar: its figure, and over that the two captions
       pw = w - L,
       ph = hh - B - Tp,
       slot = pw / H.length,
@@ -4615,29 +4723,38 @@ window.Checker = (() => {
     const cut = H.findIndex((x) => x.src === 'records'),
       last = H.length - 1,
       peak = H.reduce((b, x, j) => (x.gmv != null && (b < 0 || x.gmv > H[b].gmv) ? j : b), -1),
+      over = [],
       g = [];
     const lead = H.findIndex((x) => x.gmv != null),
-      room = lead * slot,
+      room = Math.min(lead, cut) * slot,
       told = room > 140,
-      born = lead > 0 && l.first && C.monthOf(l.first) === H[lead].m;
+      born = lead > 0 && l.first > FIRST && C.monthOf(l.first) === H[lead].m;
     for (let v = 0; v <= top + 1e-6; v += step)
       g.push(
         sv('line', { x1: L, x2: w, y1: y(v), y2: y(v), stroke: v ? '#ECEAE5' : '#C9C6BE', 'stroke-width': 1 }),
         sv('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, axMoney(v)),
       );
     g.push(
-      sv('line', { x1: L + cut * slot, x2: L + cut * slot, y1: 6, y2: Tp + ph, stroke: '#C9C6BE', 'stroke-width': 1 }),
+      sv('line', {
+        x1: L + cut * slot,
+        x2: L + cut * slot,
+        y1: small ? 6 : 3,
+        y2: Tp + ph,
+        stroke: '#C9C6BE',
+        'stroke-width': 1,
+      }),
     );
-    if (!small)
+    if (!small && !phone.matches)
+      // otherwise the heading above the chart says it
       g.push(
-        sv('text', { x: L + cut * slot - 8, y: 14, 'text-anchor': 'end' }, 'copied from the old GMV Checker'),
-        sv('text', { x: L + cut * slot + 8, y: 14 }, 'added up from entries'),
+        sv('text', { x: L + cut * slot - 8, y: 11, 'text-anchor': 'end' }, 'copied from the old GMV Checker'),
+        sv('text', { x: L + cut * slot + 8, y: 11 }, 'added up from entries'),
       );
     if (told)
       g.push(
         sv(
           'text',
-          { x: L + (lead * slot) / 2, y: Tp + ph - 12, 'text-anchor': 'middle' },
+          { x: L + room / 2, y: Tp + ph - 12, 'text-anchor': 'middle' },
           born
             ? 'Before its first entry' + (room > 240 ? ' on ' + F.dayY(l.first) : '')
             : 'No figure before ' + F.month(H[lead].m),
@@ -4662,18 +4779,11 @@ window.Checker = (() => {
             class: 'bar',
             d: barPath(X(j), Tp + ph - bh, bw, bh, 4),
             fill: x.src === 'typed' ? 'var(--s2)' : open ? 'var(--t2)' : 'var(--s4)',
-            stroke: open ? 'var(--s4)' : null,
-            'stroke-width': open ? 1.5 : null,
+            stroke: open && x.gmv ? 'var(--s4)' : null,
+            'stroke-width': open && x.gmv ? 1.5 : null,
           }),
         );
-        if (!small && (j === peak || j === last - 1))
-          kids.push(
-            sv(
-              'text',
-              { x: L + (j + 0.5) * slot, y: by - 5, 'text-anchor': 'middle', style: 'fill:var(--ink);font-weight:600' },
-              F.k(x.gmv),
-            ),
-          );
+        over.push([L + (j + 0.5) * slot, Tp + ph - bh, !small && (j === peak || j === last - 1) ? F.k(x.gmv) : '']);
       }
       if (slot >= 25 || j % 3 === 2)
         kids.push(sv('text', { x: L + (j + 0.5) * slot, y: hh - B + 15, 'text-anchor': 'middle' }, lab));
@@ -4691,16 +4801,17 @@ window.Checker = (() => {
           'g',
           {
             class: 'b',
-            tt: () => [
-              ln('a', F.month(x.m) + (open && C.monthOf(end) === x.m ? ', to ' + dm(end) : '')),
-              ln('v', x.gmv == null ? 'No figure' : F.money2(x.gmv)),
-              x.src === 'records'
-                ? ln(
-                    'a',
-                    x.n ? plural(x.orders, 'order', 'orders') + ', ' + plural(x.n, 'entry', 'entries') : 'No entries',
-                  )
-                : ln('a', 'Copied from the old GMV Checker'),
-            ],
+            tt: () =>
+              [
+                ln('a', F.month(x.m) + (open && C.monthOf(end) === x.m ? ', to ' + dm(end) : '')),
+                ln('v', x.gmv == null ? 'No figure' : F.money2(x.gmv)),
+                x.src === 'records'
+                  ? ln(
+                      'a',
+                      x.n ? plural(x.orders, 'order', 'orders') + ', ' + plural(x.n, 'entry', 'entries') : 'No entries',
+                    )
+                  : x.gmv != null && ln('a', 'Copied from the old GMV Checker'),
+              ].filter(Boolean),
           },
           kids,
         ),
@@ -4717,6 +4828,7 @@ window.Checker = (() => {
         'aria-label': 'GMV per month since November 2024; the same figures are in the table below',
       },
       g,
+      overBars(L, bw, over).el,
     );
   }
   function monthTable(l, w) {
@@ -4785,7 +4897,30 @@ window.Checker = (() => {
       bw = Math.min(24, slot - (small ? 2 : 8)),
       { top, step } = niceTop(Math.max(u || 0, ...cells.map((x) => (x.c ? x.c.gmv : 0)))),
       y = (v) => Tp + ph * (1 - v / top),
+      first = (j) => !!days[j] && days[j].slice(8) === '01',
+      turn = days.findIndex((x, j) => j && first(j)),
+      /* on a phone every fifth day has its number. One that would stand over the name of the next month goes to the first of that month */
+      numbered = (j) => !small || (j % 5 === 4 ? !first(j + 1) && !first(j + 2) : first(j) && j > 4 && j % 5 < 2),
+      /* the name of a month stands below its first day in view, unless the next name begins there */
+      named = (j) => first(j) || (!j && (turn < 0 || turn * slot > 26)),
       g = [];
+    /* a figure for the days to look at, and for every day of who is typed in by hand */
+    const { up, el, behind } = overBars(
+      L,
+      bw,
+      cells.flatMap(({ c, look }, j) =>
+        c && c.gmv > 0
+          ? [
+              [
+                L + (j + 0.5) * slot,
+                Math.min(y(c.gmv), Tp + ph - 1.5),
+                look || l.irregular ? F.k(c.gmv) : '',
+                { href: url(entry(l.i, days[j])), 'data-k': 'd' + days[j], tabindex: -1 },
+              ],
+            ]
+          : [],
+      ),
+    );
     for (let v = 0; v <= top + 1e-6; v += step)
       g.push(
         sv('line', { x1: L, x2: w, y1: y(v), y2: y(v), stroke: v ? '#ECEAE5' : '#C9C6BE', 'stroke-width': 1 }),
@@ -4797,17 +4932,7 @@ window.Checker = (() => {
         kids = [];
       if (st.c && st.c.gmv > 0) {
         const bh = Math.max(1.5, Tp + ph - y(st.c.gmv));
-        let ly = Tp + ph - bh - 5;
-        if (u && y(u) > ly - 12 && y(u) < ly + 4) ly = y(u) - 5; // the label stays clear of the dashed line
         kids.push(sv('path', { class: 'bar', d: barPath(cx - bw / 2, Tp + ph - bh, bw, bh, 4), fill: 'var(--s4)' }));
-        if (st.look || l.irregular)
-          kids.push(
-            sv(
-              'text',
-              { x: cx, y: ly, 'text-anchor': 'middle', style: 'fill:var(--ink);font-weight:600' },
-              F.k(st.c.gmv),
-            ),
-          );
       }
       const ey = Tp + ph + 6,
         ew = Math.min(14, bw);
@@ -4865,7 +4990,7 @@ window.Checker = (() => {
             'stroke-width': 2,
           }),
         );
-      if (!small || j % 5 === 4)
+      if (numbered(j))
         kids.push(
           sv(
             'text',
@@ -4878,12 +5003,20 @@ window.Checker = (() => {
             +x.slice(8),
           ),
         );
-      if (x.slice(8) === '01' || !j)
+      if (named(j))
         kids.push(
           sv('text', { x: cx, y: hh, 'text-anchor': 'middle', style: 'fill:var(--ink);font-weight:600' }, F.mon(x)),
         );
       kids.push(
-        sv('rect', { class: 'hit', x: L + j * slot, y: 0, width: slot, height: hh, 'data-i': l.i, 'data-col': x }),
+        sv('rect', {
+          class: 'hit',
+          x: L + j * slot,
+          y: -up,
+          width: slot,
+          height: hh + up,
+          'data-i': l.i,
+          'data-col': x,
+        }),
       );
       g.push(
         st.k === 'none'
@@ -4899,30 +5032,32 @@ window.Checker = (() => {
             ),
       );
     });
-    if (u)
+    /* the usual day, dash by dash: without those behind a figure, where a piece of one between two digits is read as a point */
+    if (u) {
+      let dashes = '';
+      for (let x = L; x < w; x += 10) if (!behind(x, x + 6, y(u))) dashes += `M${x} ${y(u)}H${Math.min(x + 6, w)}`;
       g.push(
-        sv('line', {
-          x1: L,
-          x2: w,
-          y1: y(u),
-          y2: y(u),
+        sv('path', {
+          class: 'usual',
+          d: dashes,
           stroke: 'var(--ink-3)',
           'stroke-width': 1.5,
-          'stroke-dasharray': '6 4',
           'pointer-events': 'none',
         }),
       );
+    }
     return sv(
       'svg',
       {
         class: 'chart hue-gmv',
-        viewBox: `0 0 ${w} ${hh}`,
+        viewBox: `0 ${-up} ${w} ${hh + up}`,
         width: w,
-        height: hh,
+        height: hh + up,
         role: 'group',
         'aria-label': 'GMV per day, last 30 days',
       },
       g,
+      el,
     );
   }
   function oneLicensee(s, l) {
@@ -5128,7 +5263,9 @@ window.Checker = (() => {
               h(
                 'span',
                 { class: 'n' },
-                'since Nov 2024' + (phone.matches ? '. Left of the line: copied from the old GMV Checker' : ''),
+                'Nov 2024 to ' +
+                  F.dayY(waits(l) ? lastDone() : LAST) +
+                  (phone.matches ? '. Left of the line: copied from the old GMV Checker' : ''),
               ),
             ),
             monthChart(l, w),
@@ -5146,7 +5283,9 @@ window.Checker = (() => {
                   'span',
                   { class: 'n' },
                   'GMV per day' +
-                    (u ? ', dashed line: its usual day ' + money(u) : '') +
+                    (u
+                      ? ', dashed line: its usual day in the week of ' + dm(C.weekStart(s.date)) + ', ' + money(u)
+                      : '') +
                     '. Boxes: the entry is in; pale: no sales, thin: not operated' +
                     (shows.has('miss') ? ', red with a cross: missing' : '') +
                     (shows.has('dup') ? ', black: entered twice' : '') +
@@ -5181,9 +5320,13 @@ window.Checker = (() => {
                       h(
                         'a',
                         { href: url(entry(l.i, x.date)), 'data-k': 'f' + x.date },
-                        h('i', {
-                          class: 'c ' + (x.kind === 'missing' ? 'miss' : x.kind === 'dup' ? 'dup' : 'look l3 hue-n'),
-                        }),
+                        h(
+                          'i',
+                          {
+                            class: 'c ' + (x.kind === 'missing' ? 'miss' : x.kind === 'dup' ? 'dup' : 'look l3 hue-n'),
+                          },
+                          x.kind === 'dup' ? x.recs.length : null,
+                        ),
                         h('span', null, wdm(x.date)),
                         h('span', null, x.text),
                       ),
@@ -5408,7 +5551,9 @@ window.Checker = (() => {
     ODD = C.lic.filter((l) => l.irregular);
     AHEAD = after.map((r) => [C.lic[r[0]], CheckerCore.iso(r[1])]).filter(([, d]) => d > TODAY);
     EARLY = new Set(after.filter((r) => CheckerCore.iso(r[1]) === TODAY).map((r) => r[0]));
-    /* one dine-in entry in a month is that of the whole month; a licensee that enters it more often enters it day by day */
+    /* the dine-in of a whole month is one entry: as a rule the only one of its month, but a small one of a single evening can stand
+   beside it. A month is about thirty evenings, and of two evenings one is hardly ever ten times the other. A licensee that enters its
+   dine-in day by day has none */
     const months = new Map();
     C.D.recs.forEach((r, k) => {
       if (r[10] + r[12] > 0) {
@@ -5418,10 +5563,12 @@ window.Checker = (() => {
     });
     DINE = new Map();
     months.forEach((ks) => {
-      if (ks.length > 1) return;
-      const r = C.rec(ks[0]),
+      const sum = (k) => C.D.recs[k][10] + C.D.recs[k][12],
+        [k, next] = ks.sort((a, b) => sum(b) - sum(a));
+      if (next !== undefined && sum(k) < 10 * sum(next)) return;
+      const r = C.rec(k),
         x = r.ch.filter((c) => isDine(c) && c.gmv > 0);
-      DINE.set(ks[0], {
+      DINE.set(k, {
         lic: r.lic,
         date: r.date,
         gmv: C.r2(x.reduce((t, c) => t + c.gmv, 0)),

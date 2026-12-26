@@ -10,7 +10,9 @@
   --chip:#F0EFEB; --head:#FAF9F7;
   --r:14px; --shadow:0 1px 2px rgba(18,19,22,.05),0 8px 24px rgba(18,19,22,.06);
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --note:linear-gradient(135deg,transparent 39%,#fff 39% 50%,var(--ink) 50%);   /* the corner of a day that was checked: dark, and at the bottom, so that also in black and white it is not the amber mark */
+  /* the corners of a day to look at (--amber-mark) and of a day that was checked (--ink): dark, and at the bottom, so that also in black and white it is not the amber one. Pictures and no gradients: Safari prints the see-through part of a gradient black */
+  --look:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M0 0h100v100z' fill='%23fff'/%3E%3Cpath d='M20 0h80v80z' fill='%23F2A100'/%3E%3C/svg%3E");
+  --note:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M78 0h22v100H0V78z' fill='%23fff'/%3E%3Cpath d='M100 0v100H0z' fill='%2317181A'/%3E%3C/svg%3E");
 }
 /* one hue per metric, light to dark. s = heat cells, t = tints that numbers can sit on */
 .hue-n     {--s0:#D3E4F4;--s1:#B7D1EA;--s2:#97BFE4;--s3:#79AADA;--s4:#3D7BB8;--s5:#1A5992; --t1:#EEF5FB;--t2:#E1EDF8;--t3:#D0E3F4;--t4:#B7D3ED;--t5:#97BFE4; --key:#3D7BB8}
@@ -158,8 +160,8 @@ h1{font-size:30px;line-height:1.12;font-weight:700;letter-spacing:-.018em}
 .key span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .key .c{width:9px!important;height:12px!important;padding:0!important;margin:0!important;flex:none;cursor:default}
 .key .ramp{gap:2px}
-.key .c.tx{width:auto!important;min-width:9px;background:none;font-size:11px;line-height:12px;color:var(--ink-3);text-align:center}
-.wgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.key .c.tx{width:auto!important;min-width:9px;background:none;font-size:11px;line-height:12px;color:var(--ink-3);text-align:center}.key.hue-n .c.tx{height:15px!important;border-bottom:2px solid var(--s2);border-radius:0}
+.wgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}   /* the stripes end with the last row of their own column */
 .wcol{position:relative;--p:8px;--now:15px;--T:44px}
 .hue-n .wcol{--T:28px}.hue-gmv .wcol{--T:56px}
 @media screen and (max-width:1299px){.hue-n .wcol{--T:27px}.cols{grid-template-columns:minmax(0,1fr) 296px;gap:12px}.wgrid{gap:12px}}
@@ -184,9 +186,11 @@ h1{font-size:30px;line-height:1.12;font-weight:700;letter-spacing:-.018em}
 .wax{height:16px;font-size:11px;line-height:14px;color:var(--ink-3);align-items:flex-start}
 .wax span{position:absolute;top:0;white-space:nowrap}
 .wax em{font-style:normal}
+.wax>b:not(.two){margin-top:-12px}   /* a line above the days: beside the newest one, "25" and "Dec" are read as a date */
 .wax>b.two{display:flex;flex-direction:column;align-items:flex-end;white-space:nowrap;line-height:12px;margin-top:-12px}
 .wax span.now{color:var(--ink);font-weight:700;right:0;left:auto!important}
 .wbg{position:absolute;inset:16px 0 0;pointer-events:none}
+@media screen{.wax{margin-top:4px}.wbg{top:20px}}   /* room for the line above the days; the stripes begin at the rule */
 .wbg div i{position:absolute;top:0;bottom:0;background:#F4F3F0}
 .wbg div i.m{background:#CFCBC2;width:1px;z-index:1}
 .wsite{position:relative;padding-bottom:6px}
@@ -217,7 +221,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 :is(.c.now,.key .c,.fl .c).said::after{right:0;bottom:0}.c.now.said::after{bottom:1px}
 .a1{background-color:var(--t1)}.a2{background-color:var(--t2)}.a3{background-color:var(--t3)}.a4{background-color:var(--t4)}.a5{background-color:var(--t5)}
 .c:is(.note-c,.said-c){background-color:var(--t3);overflow:hidden}
-.c.note-c::after{content:"";position:absolute;right:0;top:0;border:3.5px solid var(--amber-mark);border-left-color:transparent;border-bottom-color:transparent}
+.c.note-c::after{content:"";position:absolute;right:0;top:0;width:9px;height:9px;background:var(--look)}
 .c.said-c::after{content:"";position:absolute;right:0;bottom:0;width:7px;height:7px;background:var(--note)}
 .c.sel{z-index:3}
 .c.sel::before{content:"";position:absolute;inset:-3px -3px -3px -4px;border:2px solid var(--ink);border-radius:5px}
@@ -228,7 +232,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 .sb.now{width:var(--now);margin-left:3px}
 .sb i{position:absolute;left:0;right:1px;bottom:2px;background:var(--s4);border-radius:1.5px 1.5px 0 0}
 .sb.now i{right:0}
-.hue-n .sb i{height:4px!important;bottom:8px;border-radius:0;background:var(--s2)}
+.hue-n .sb i{height:7px!important;bottom:6px;border-radius:2px;background:var(--s3)}   /* the blue of "Entered"; a thin dash is "Entered, not operated" */
 .hue-n .sb.nil i{height:0!important}
 .sb.bad i{background:var(--red)!important}
 .sb.wait i{background:#D5D7DB!important}
@@ -374,7 +378,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 .dates{display:inline-flex;gap:10px}
 .sum{padding:14px 18px 13px}
 .sum .v{font-size:25px;font-weight:700;letter-spacing:-.015em;line-height:1.3}
-.sum .v small{font-size:12.5px;font-weight:500;letter-spacing:0;color:var(--ink-2);margin-left:9px}
+.sum .v small{font-size:12.5px;font-weight:500;letter-spacing:0;color:var(--ink-2)}.sum.mo .v small{margin-left:9px}
 .sum .s{font-size:12.5px;color:var(--ink-2)}
 .sum .s b{color:var(--ink);font-weight:600}
 @media screen and (min-width:720px){.cards>.sum{display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:0}}
@@ -435,6 +439,8 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 .gt .l{overflow:hidden;text-overflow:ellipsis}
 .gt tbody tr.tot>*{position:sticky;top:calc(var(--h1) + var(--h2));z-index:3;background:#fff;font-weight:650;border-bottom:1px solid var(--line-2);height:29px}
 .gt tbody tr.tot>.st1,.gt tbody tr.tot>.st2{z-index:4}
+/* the heading of a site stays below the totals until the next one comes: the same names are at several sites. --at is set in fit() */
+@media screen{.gt tbody tr.h>*{position:sticky;top:var(--at);z-index:2}.gt tbody tr.h>:is(.st1,.st2){z-index:3}}
 .gt tbody tr:not(.h):not(.tot):hover th{background:var(--paper)}
 .gt td.st2{padding-right:6px;font-size:11.5px;color:var(--ink)}
 .dt tr:is(.h,.tot) td.st2{font-size:11px;font-weight:600}.dt tr.tot td.st2{letter-spacing:-.02em}
@@ -449,7 +455,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 .gt td.miss{background-color:var(--red);color:#fff;font-weight:700;text-align:center;padding:0}
 .gt td.dup{background-color:var(--ink);color:#fff;font-weight:700}
 .gt td.wait::after{content:"";position:absolute;inset:3px 4px;border:1.5px solid #A7ABB3;border-radius:4px}
-.gt td.look::before{content:"";position:absolute;right:0;top:0;border:4px solid var(--amber-mark);border-left-color:transparent;border-bottom-color:transparent}
+.gt td.look::before{content:"";position:absolute;right:0;top:0;width:10px;height:10px;background:var(--look)}
 .gt td.said{background-image:var(--note);background-size:8px 8px;background-position:100% 100%;background-repeat:no-repeat}
 .gt td.sel{box-shadow:inset 0 0 0 2px var(--ink)}
 .gt .gone{color:var(--ink-3);font-size:11px;flex:none;margin-left:auto}
@@ -464,6 +470,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 .mt td.ty{color:var(--ink-2)}
 .wt .sp-c,.wt thead .d th.sp-c{padding-left:14px;text-align:left}
 .sp-c svg{display:block;width:calc(var(--mw) - 20px);height:20px}
+@media screen and (max-width:1279px){.wt .fw{display:none}}
 .chg{font-weight:600}
 .star{position:relative}.star::after{content:"*";position:absolute;margin-left:1px;font-weight:700}.dt .star::after{right:100%;margin:0 1px 0 0}   /* a day column has no room behind the number */
 .chg.s{color:var(--ink-3);font-weight:400}
@@ -517,7 +524,10 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 .chart{display:block;width:100%;overflow:visible}
 .chart text{font-size:11px;fill:var(--ink-2)}
 .chart .gap{fill:var(--ink-3)}
-.chart :is(g.b,a)>text{paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}
+.chart :is(g.b,a,.over)>text{paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}
+.chart g.over>text{stroke-width:1px}   /* over the months: a wider white edge took a bite out of the outline of the month beside it */
+.chart .over{pointer-events:none}
+@media (pointer:coarse){.chart .over a{pointer-events:auto}}   /* a finger is wider than a day: on a figure it means the day of that figure */
 .chart .hit{fill:transparent;cursor:default}
 .chart a .hit{cursor:pointer}
 .chart g.b:hover .bar,.chart a:hover .bar{opacity:.82}
@@ -583,7 +593,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 }
 @media screen and (min-width:720px){
   /* the room that is left in the masthead, not the width of the screen: beside a notch it is up to 124 px less */
-  @container mast (max-width:800px){
+  @container mast (max-width:880px){
     .brand{display:none}
     .tabs a{padding:0 7px;font-size:12.5px}
     .tabs{gap:0}
@@ -707,7 +717,8 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
   .tgl{min-height:40px;font-size:13.5px}
   .frame{max-height:calc(100dvh - 128px);border-radius:0 0 var(--r) var(--r)}
   .gt,.wt,.mt{--nw:142px;--room:0px}
-  .gt .st2{position:static;left:auto!important}
+  /* the totals of the months go to the side with the days. At the top they stay like these, below the names */
+  .gt .st2{left:auto!important}.gt thead .st2,.gt tbody tr.tot>.st2{z-index:3}.gt tbody tr.h>.st2{z-index:2}.gt tbody tr:not(.tot,.h)>.st2{position:static}
   .dt{--mc:0}.hue-gmv .dt{--least:42px;--mw:68px}
   .wt{--h2:54px;--least:70px}.wt td,.wt thead .d th{padding-right:9px}
   .gt tbody th .u{display:none}
@@ -715,7 +726,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
   .gt th,.gt td{height:40px}
   .gt tbody tr.h>*{height:36px}
   .gt td,.gt td.st2,.dt tr:is(.h,.tot) td.st2{font-size:12.5px}
-  .dt tr.tot td.st2{font-size:12px}.dt thead .d th:not(.st1):not(.st2){padding-right:5px}.wt .fw{display:none}
+  .dt tr.tot td.st2{font-size:12px}.dt thead .d th:not(.st1):not(.st2){padding-right:5px}
   .dt td.dy{font-size:12px;padding-right:5px}
   .gt tbody tr.h .rw{display:block;line-height:16px}
   .gt tbody tr.h .el{display:block}
@@ -725,7 +736,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
   .rep{padding:0 14px 12px;--pad:56px}
   .rt{--cs:98px;--cw:calc((100vw - var(--pad) - var(--cs))/3);width:calc(var(--cs) + 13*var(--cw))}
   .rt col{width:var(--cw)!important}.rt col.r0{width:var(--cs)!important}
-  .rt td,.rt th{padding-right:8px}.rt tbody th,.rt td,.rt tfoot td{font-size:12.5px}
+  .rt td,.rt th{padding-right:8px}.rt tbody th,.rt td{font-size:12.5px}.rt tfoot td{font-size:11.5px;letter-spacing:-.02em}
   .rframe{scroll-padding-left:98px}
   .lcols{display:block}
   .lside{display:none}
@@ -765,7 +776,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 @media screen and (max-width:384px){
   .wrap{--side:10px}
   .wt,.mt{--least:66px}.wt td,.wt thead .d th{padding-right:7px}.mt tr.tot td{font-size:12px;padding-right:3px;letter-spacing:-.02em}
-  .rt td,.rt .g2 th{padding-right:6px}.rt .g2 th{padding-left:0;letter-spacing:-.01em}.rt tfoot td{font-size:11.5px}
+  .rt td,.rt .g2 th{padding-right:6px}.rt .g2 th{padding-left:0;letter-spacing:-.01em}.rt tfoot td{font-size:11px}
   .wt thead .d th.now{padding:0;text-align:center}
   .p-f{gap:6px}.p-day{flex-wrap:wrap}.p-day .stt{flex:1 1 100%;margin:0;text-align:left}.p-day .stt br{display:none}
   .ph:not(.side) .f{flex-wrap:wrap;gap:0 10px}.ph:not(.side) .f .cap{flex:1 1 100%}
@@ -779,7 +790,8 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
 /* 320 px: a small iPhone, or one with "Larger Text" as its display zoom */
 @media screen and (max-width:350px){
   .p-f{padding-left:12px;padding-right:12px;gap:5px}.p-f .btn,.p-f .nxt{padding:0 7px;font-size:13.5px}
-  .rt tfoot td{font-size:11px;letter-spacing:-.02em}
+  .rep{padding-left:10px;padding-right:10px;--pad:40px}.rt{--cs:94px}.rframe{scroll-padding-left:94px}
+  .rt td,.rt tbody th{font-size:12px}.rt td:not(.cg){padding-right:3px}.rt tfoot td{font-size:10px}.rt tfoot td:not(.cg){padding-right:1px}
 }
 @media screen and (max-width:340px){
   .mast-in{gap:2px}
@@ -789,7 +801,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
   .dk button{padding:0 2px;font-size:12px}
 }
 /* an iPhone enlarges the whole page when a box with smaller letters gets the focus, also when it is held sideways */
-@media screen and (hover:none) and (pointer:coarse){.find input,.fld{font-size:16px}}
+@media screen and (hover:none) and (pointer:coarse){.find input,.fld{font-size:16px}.mast .find input::placeholder{font-size:13px}}
 /* a finger needs 40 px, also for a link in the middle of a sentence. The lines stay where they are */
 @media screen and (hover:none) and (pointer:coarse){.again{padding:12px 0;margin:-12px 0}.why-b>span .lnk,.kv .lnk{padding:13px 0;margin:-13px 0}}
 /* a tablet, or a phone held sideways: the wide page, but pressed with a finger. Only the names in the wall stay as low as their row, or the wall would be more than twice as high */
@@ -830,7 +842,7 @@ a.nm:hover{text-decoration:underline;text-underline-offset:2px}
   /* the other pages: every row on paper, no white figures, nothing that only works on a screen */
   .gt tr,.blk{break-inside:avoid}.gt .star,.gt .star::after{position:static}.rulers{display:none}
   /* what is placed inside a table cell (::before, ::after) is not drawn on paper: the corner of an entry to look at becomes a background, the box of one not in yet a frame */
-  .gt td.look::before,.gt td.wait::after{display:none}.gt td.wait{box-shadow:inset 0 0 0 1px #A7ABB3}.gt td.look{background-image:linear-gradient(45deg,transparent 50%,var(--amber-mark) 50%);background-size:8px 8px;background-position:100% 0;background-repeat:no-repeat}
+  .gt td.look::before,.gt td.wait::after{display:none}.gt td.wait{box-shadow:inset 0 0 0 1px #A7ABB3}.gt td.look{background-image:var(--look);background-size:10px 10px;background-position:100% 0;background-repeat:no-repeat}
   /* a table is as wide as the sheet (273 mm are 1031 px), at 85 %, and holds whole columns of whole pixels: the newest days, weeks or months. --pk of them stand still, --pn move, the names get the rest */
   .frame{max-height:none;overflow:hidden;border-radius:0;direction:rtl;zoom:.85;--w:calc(1031px/.85);width:var(--w)}
   .frame>.gt{direction:ltr;margin-right:auto;--nw:calc(var(--w) - var(--mw)*var(--pk) - var(--dw)*var(--pn))!important}
