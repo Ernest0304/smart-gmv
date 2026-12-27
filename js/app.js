@@ -921,6 +921,7 @@ function canResume(staffId) {
 function resumeSession() {
   const view = state.reauth ? state.reauth.view : '';
   state.reauth = null;
+  lastNights.failed = '';      // that read met the end of the session too, and is repeated below
   rememberUser();
   if (view === 'view-capture' && state.current && findMerchant(state.current.m.id)) {
     renderChannelCards();
@@ -931,7 +932,7 @@ function resumeSession() {
   } else {
     backToChecklist();
   }
-  if (!ck.home) hydrateToday(true);           // the round of a site that is only visited is not followed
+  if (!ck.home) { hydrateToday(true); readNights(); }      // the round of a site that is only visited is not followed
   liveStart();
   if (view === 'view-checker') $('toast').classList.add('hidden');      // it may have something of its own to say there, and "Session expired" would lie on it
   else toast('Welcome back — your unsaved work is still here');
@@ -959,6 +960,7 @@ async function enterApp() {
   resetRound();
   if (stay) showChecker(); else backToChecklist();
   hydrateToday();
+  readNights();
   liveStart();
 }
 /* Another site, another person or a new business day: everything held for the round before goes.
@@ -972,6 +974,7 @@ function resetRound() {
   state.baselineMeta = {};
   state.history = {};
   state.amendments = [];        // the previous site's licensee corrections must not follow (review #14)
+  Object.assign(lastNights, { read: null, rows: null, failed: '', all: false, tap: null });
   resetReview();
   hydrateSeq += 1;
   state.hydrating = false;
@@ -1283,13 +1286,20 @@ async function liveTick() {
     const { version } = await r.json();
     if ($('view-checklist').classList.contains('hidden')) return;      // a form or the Checker by now: it reads the day itself
     if (liveVer === null) liveVer = version;
-    else if (version !== liveVer) { liveVer = version; await hydrateToday(true); }
+    else if (version !== liveVer) {
+      liveVer = version;
+      if (!lastNights.rows || openNights().length) readNights();      // perhaps one of them was filled in
+      await hydrateToday(true);
+    }
   } catch { /* offline for a moment — next tick */ }
   finally { liveBusy = false; }
 }
 function liveStart() { liveStop(); liveTimer = setInterval(liveTick, LIVE_MS); }
 function liveStop() { if (liveTimer) clearInterval(liveTimer); liveTimer = null; liveVer = null; }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { ensureBusinessDate(); liveTick(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) {
+  ensureBusinessDate(); liveTick();
+  if (!$('view-capture').classList.contains('hidden')) renderBaselineBanner();      // "tap Yesterday" was true the day before
+} });
 function merchantDone(m) {
   const r = state.records[m.id];
   if (!r || !r.saved) return false;
@@ -1435,6 +1445,7 @@ function renderChecklist() {
       amWrap.onclick = openInbox;
     }
   }
+  renderNights();
   const diWrap = $('dinein-entry');
   if (diWrap) {
     const show12 = state.site.id === 'S12';
@@ -1521,7 +1532,90 @@ function renderChecklist() {
   }).join('');
 
   // its own cards only: this runs when a read lands, and Review's cards may be on screen by then
-  $('view-checklist').querySelectorAll('.merchant-card').forEach((c) => c.onclick = () => openCapture(c.dataset.id, c.dataset.mode));
+  $('view-checklist').querySelectorAll('.merchant-card[data-mode]').forEach((c) => c.onclick = () => openCapture(c.dataset.id, c.dataset.mode));
+}
+
+/* ---------- the nights before (Ernest, 27 Dec) ----------
+   Who has no record from last night stands above tonight's list, and one tap opens that day's form. The opening
+   readings of the morning stay first and keep their place when the names come in: they cannot wait. An earlier
+   night of the week stays there as well until it is filled in. Missing means what it means in Review's month: the
+   brand has a record on an earlier day of that week, so one that has only just joined is not. */
+const lastNights = { read: null,              // the read that is on its way; the list never waits for it
+                     rows: null,              // what the last answered one brought
+                     failed: '',              // why the last one brought nothing
+                     all: false,              // every name of a long night is shown
+                     tap: null };             // the card whose day is being read
+const NIGHTS_SHOWN = 4;                       // more names than that is a night nobody recorded: the rest opens on a tap
+async function readNights() {
+  if (state.site.id === CATERING_SITE) return;
+  const read = lastNights.read = {};
+  await readRows(read, dateForOffset(REVIEW_CHIP_DAYS), dateForOffset(1));
+  if (lastNights.read !== read) return;                   // another site or day by now, or a newer read
+  lastNights.read = null;
+  lastNights.failed = read.error || '';
+  if (read.rows) lastNights.rows = read.rows;
+  renderNights();
+}
+function openNights() {                       // [offset, who has no record], last night first
+  if (!lastNights.rows) return [];
+  const on = recordDays(lastNights.rows);
+  return [...Array(REVIEW_CHIP_DAYS)].map((_, i) => {
+    // state.history: what this phone has saved or read since. Unsaved work stays in sight, because logging out asks about it
+    const o = i + 1, here = state.history[o] || {};
+    return [o, state.merchants.filter((m) => !m.disabled && !(here[m.id] || {}).saved
+      && (isGap(m, dateForOffset(o), on[m.id] || []) || recBusy(here[m.id])))];
+  }).filter(([, list]) => list.length);
+}
+/* The tablets open on today. GrabFood goes back day by day, the foodpanda screen only to yesterday, by the calendar. */
+const wasYesterday = (offset) => daysBetween(nowStamp().slice(0, 10), dateForOffset(offset)) === 1;
+function renderNights() {
+  const wrap = $('nights');
+  if (!wrap) return;                                      // the page of the version before, for some minutes after a release
+  const days = openNights(), failed = !lastNights.rows && lastNights.failed, { tap } = lastNights;
+  wrap.classList.toggle('hidden', !days.length && !failed);
+  wrap.innerHTML = failed ? `<p class="ab-note">${ic('alert')} Could not check last night's records (${esc(failed)}).</p>
+      <button type="button" class="chip" id="nights-retry"${lastNights.read ? ' disabled>Checking…' : '>Try again'}</button>`
+    : days.map(([o, list]) => {
+      const few = lastNights.all || list.length <= NIGHTS_SHOWN ? list : list.slice(0, NIGHTS_SHOWN - 1);
+      const date = esc(bizDayLabel(dateForOffset(o))), count = `${list.length} not recorded`;
+      return `<section class="ck-panel">
+        <div class="section-label">${ic('alert')} ${o === 1 ? `Last night <span class="sec-hint">${date} · ${count}</span>` : `${date} <span class="sec-hint">${count}</span>`}</div>
+        ${wasYesterday(o) && list.some((m) => coreFor(m).includes('fp')) ? `<p class="ab-note">Please do this today: tomorrow the foodpanda screen cannot show ${esc(dayLabel(o))} any more.</p>` : ''}
+        <div class="merchant-list">${few.map((m) => {
+          const r = (state.history[o] || {})[m.id];
+          const st = tap && tap.mid === m.id && tap.offset === o ? ['pending', ic('loader') + ' loading…']
+            : r && r.inFlight ? ['pending', '⬆ saving…']
+            : saveFailed(r) ? ['flagred', ic('bang') + ' not saved']
+            : recBusy(r) ? ['flag', ic('dot') + ' not saved yet']
+            : ['flag', '＋ add'];
+          return `<div class="merchant-card" data-id="${esc(m.id)}" data-night="${o}">
+            <div class="m-kitchen">${esc(m.kitchen)}</div>
+            <div class="m-info"><div class="m-name">${esc(m.brand)}</div><div class="m-tags"><span class="tag amend">${esc(dayLabel(o))}</span>${m.overnight ? '<span class="tag h24">24 HR</span>' : ''}${m.type === 'Cloud Retail' ? '<span class="tag retail">CLOUD RETAIL</span>' : ''}</div></div>
+            <span class="m-status ${st[0]}">${st[1]}</span></div>`;
+        }).join('')}</div>
+        ${few.length < list.length ? `<button type="button" class="nights-all">Show all ${list.length}</button>` : ''}
+      </section>`;
+    }).join('');
+  if (failed) $('nights-retry').onclick = () => { readNights(); renderNights(); };
+  wrap.querySelectorAll('.merchant-card').forEach((c) => c.onclick = () => addNight(c.dataset.id, Number(c.dataset.night)));
+  wrap.querySelectorAll('.nights-all').forEach((b) => b.onclick = () => { lastNights.all = true; renderNights(); });
+}
+/* The form opens only after that day was read again: an entry saved from another phone meanwhile would come up as an
+   empty form, and saving that would replace it. */
+async function addNight(mid, offset) {
+  const tap = lastNights.tap = { mid, offset }, typed = recBusy(recordsFor(offset)[mid]);
+  renderNights();
+  resetReview();                                          // a day of a month left open there would take this read for its own
+  const here = await loadDay(offset);
+  if (lastNights.tap !== tap) return;                     // tapped again, here or on another card, or something else was opened
+  lastNights.tap = null;
+  renderNights();
+  if (!here || $('view-checklist').classList.contains('hidden')) return;
+  const m = findMerchant(mid), rec = recordsFor(offset)[mid], { error } = rv.reads[offset];
+  if (error) toast(`⚠ ${bizDayLabel(dateForOffset(offset))} could not be read from the server (${error}). Try again in a moment`);
+  else if (!rec || !rec.saved) openCapture(mid, 'evening', offset);
+  // when somebody else's entry has replaced figures that were typed here, fillDay() has said so already
+  else if (!typed || rec.staffName === state.staff.name) toast(`↻ ${m.brand} was already saved${rec.staffName ? ` by ${rec.staffName}` : ''}`);
 }
 $('btn-logout').onclick = () => attemptLogout();
 function logout() {
@@ -1731,7 +1825,8 @@ async function readRows(read, from, to) {
    unless the record was saved elsewhere since this phone read it: it was entered
    on older figures then, and saving it would undo the other save. */
 function fillDay(offset, rows) {
-  const kept = Object.entries(state.history[offset] || {}).filter(([, rec]) => recBusy(rec));
+  const kept = Object.entries(state.history[offset] || {}).filter(([, rec]) => recBusy(rec)
+    || (rec.channels && !rec.saved));                    // a form without figures: a photo can still be on its way into it
   const day = state.history[offset] = {};
   rv.unmatched[offset] = [];
   rows.forEach((sr) => {
@@ -1743,11 +1838,12 @@ function fillDay(offset, rows) {
   });
   kept.forEach(([mid, rec]) => {
     const was = day[mid], mine = was && was.staffName === state.staff.name;
+    if (!recBusy(rec)) rec.status = 'Operated';          // one that was only tapped is not chosen for whoever comes next
     // saved elsewhere: neither the row this phone had read (rec.row), nor what it has saved itself since (amendedBy)
     const newer = was && !rec.inFlight
       && (!rec.saved || (JSON.stringify(rec.row) !== JSON.stringify(was.row) && !(rec.amendedBy && mine)));
     if (!newer) day[mid] = rec;
-    else if (!mine) toast(`↻ ${was.row.brand}: ${was.staffName} saved this record first. Your change was not saved — check the figures`);
+    else if (!mine && recBusy(rec)) toast(`↻ ${was.row.brand}: ${was.staffName} saved this record first. Your change was not saved — check the figures`);
   });
 }
 const rowsOn = (rows, offset) => rows.filter((sr) => sr.salesDate === dateForOffset(offset));
@@ -1772,7 +1868,7 @@ async function loadDay(offset) {              // -> false when the phone has gon
   renderReview();
   await readRows(read, dateForOffset(offset), dateForOffset(offset));
   if (rv.reads[offset] !== read) return false;
-  if (read.rows) { fillDay(offset, read.rows); state.history[offset]._loaded = true; }
+  if (read.rows) fillDay(offset, read.rows);
   renderReview();
   return true;
 }
@@ -2112,7 +2208,7 @@ function openRecord(sr, why) {
     showPhoto(photoUrl(id), title, { ch: null, pendingBox: null, lookOnly: true });
   });
   const y = window.scrollY;
-  $('btn-record-back').onclick = () => { show('view-review'); window.scrollTo(0, y); };
+  $('btn-record-back').onclick = () => { renderReview(); show('view-review'); window.scrollTo(0, y); };
   show('view-record');
 }
 
@@ -2188,9 +2284,9 @@ async function openAmendment(a) {
   if (!m) { toast('That brand is not in this site\'s list — refresh and try again'); return; }
   const offset = daysBetween(state.salesDate, a.salesDate);
   if (offset < 0) { toast('That request is for a future date — check the phone\'s date'); return; }
-  if (offset > 0 && !(state.history[offset] && state.history[offset]._loaded)) {
+  if (offset > 0) {
     toast('Loading that day…');
-    if (!await loadDay(offset)) return;
+    if (!await loadDay(offset) || $('view-inbox').classList.contains('hidden')) return;      // or another form was opened meanwhile
   }
   const rec = recordsFor(offset)[m.id];
   if (!rec || !rec.saved) { toast(`No saved record for ${a.brand} on ${a.salesDate}`); return; }
@@ -2229,7 +2325,6 @@ async function decideAmend(decision, extra) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(detailText(d, `HTTP ${r.status}`));
     state.amendments = (state.amendments || []).filter((x) => x.id !== a.id);
-    if (cur.offset > 0 && state.history[cur.offset]) delete state.history[cur.offset]._loaded;   // re-read the day next time
     const rec = recordsFor(cur.offset)[cur.m.id];
     if (decision === 'approve') {
       if (rec) {
@@ -2278,6 +2373,7 @@ function openCapture(mid, mode, offset = 0, from = 'checklist') {
   }
   const m = findMerchant(mid);
   if (!m) return;
+  lastNights.tap = null;      // a name that was still being read was left for this form
   state.current = { m, mode, offset, from };
   const store = recordsFor(offset);
   if (!store[mid]) store[mid] = { status: 'Operated', channels: {}, expanded: {} };
@@ -2354,10 +2450,20 @@ function renderStatusChips() {
   });
 }
 
+const thatDay = () => (state.current.offset ? `on ${dayLabel(state.current.offset)}` : 'today');
 function renderBaselineBanner() {
   const { m, mode, offset } = state.current;
   const el = $('baseline-banner');
-  if (offset) { el.classList.add('hidden'); return; }   // past-day edits: plain edit, no baseline logic
+  if (offset) {                                          // past-day edits: plain edit, no baseline logic
+    const rec = curRec(), before = rec.saved && JSON.parse(rec._savedSig)[0];      // the status that is saved
+    el.classList.toggle('hidden', rec.status !== 'Operated' || before === 'Operated');
+    el.innerHTML = [`${ic('calendar')} <b>This is for ${esc(bizDayLabel(dateForOffset(offset)))}, not today.</b> Show that day on the tablet, take the photo, then set the tablet back to today.`,
+      ...coreFor(m).map((ch) => (ch === 'grab' ? `GrabFood tablet: tap ‹ until it says ${esc(dayLabel(offset))}.`
+        : wasYesterday(offset) ? 'foodpanda tablet: tap Yesterday.'
+          : 'foodpanda: its screen only goes back to yesterday. Do not enter 0, tell your supervisor.')),
+      ...(m.overnight ? ['24-hour kitchen: the screen of a finished day also counts the orders after 10 pm. Save it, then tell your supervisor.'] : [])].join('<br>');
+    return;
+  }
   if (mode === 'baseline') {
     if (baseStatus(m.id) !== 'Operated') { el.classList.add('hidden'); return; }
     el.innerHTML = `${ic('sun')} <b>${esc(m.brand)} runs 24 hours.</b> Shoot each screen now — stored as today's opening GMV and deducted automatically tonight. Nothing is billed from this shot.`;
@@ -2415,7 +2521,7 @@ function renderChannelCards() {
     if (collapsed) {
       return `<button class="channel-collapsed" data-expand="${ch}">
         <div class="ch-logo ${meta.cls}">${meta.logo}</div>
-        <span>${meta.name} — none today</span><b>＋ Add</b>
+        <span>${meta.name} — none ${thatDay()}</span><b>＋ Add</b>
       </button>`;
     }
     const base = mode === 'evening' && !state.current.offset && m.overnight && CORE.includes(ch) ? state.baselines[`${m.id}:${ch}`] : null;
@@ -2505,7 +2611,7 @@ function channelBodyHTML(ch, val, base, mode) {
   if (val.noSales) {
     /* Declared zero day: the platform is on but took no orders — 0/0 saved,
        photo waived. Distinct from a photographed empty screen. */
-    return `<div class="deduct-box">${ic('check')} <b>No sales today</b> — saved as 0 orders · $0.00, no photo needed.
+    return `<div class="deduct-box">${ic('check')} <b>No sales ${thatDay()}</b> — saved as 0 orders · $0.00, no photo needed.
         If orders show up later, undo this and record the reading.</div>
       <div class="extras-add-row"><button class="extras-add ns-undo">Undo — record sales instead</button></div>`;
   }
@@ -2548,7 +2654,7 @@ function channelBodyHTML(ch, val, base, mode) {
          ? 'You can type the numbers first — but a photo is required as evidence before saving.'
          : 'This channel is manual — type the numbers. A photo is optional here.'}</div>`
        + (aiChannel && mode === 'evening' && CORE.includes(ch) && !state.current.m.overnight
-         ? `<div class="extras-add-row"><button class="extras-add ns-btn">${ic('dot')} No sales on ${CH_META[ch].name} today</button></div>`
+         ? `<div class="extras-add-row"><button class="extras-add ns-btn">${ic('dot')} No sales on ${CH_META[ch].name} ${thatDay()}</button></div>`
          : '');
   let extra = '';
   if (mode === 'baseline' && channelHasData(val)) {
@@ -2564,8 +2670,10 @@ function channelBodyHTML(ch, val, base, mode) {
   }
   const mism = val.mismatch ? `<div class="mismatch">${ic('alert')} ${esc(val.mismatch)}</div>` : '';
   /* Pending-pickup must stay addable AFTER saving and in Review edits too —
-     field feedback 30 Jul: the section vanished once the day was submitted. */
-  const extras = mode === 'evening' && AI_CHANNELS.includes(ch)
+     field feedback 30 Jul: the section vanished once the day was submitted.
+     The first entry for a day that is over has none: its orders are all in the
+     summary by then, and what waits for a rider now belongs to today. */
+  const extras = mode === 'evening' && AI_CHANNELS.includes(ch) && (!state.current.offset || curRec().saved)
     ? extrasHTML(ch, val, curRec()) + totalStripHTML(ch, val) : '';
   return fields + mism + extra + photo + extras;
 }
@@ -2630,10 +2738,10 @@ function wireChannel(card, ch) {
   const nsBtn = card.querySelector('.ns-btn');
   if (nsBtn) nsBtn.onclick = () => {
     const m = state.current.m;
-    askConfirm(`No sales on ${CH_META[ch].name} today?`,
+    askConfirm(`No sales on ${CH_META[ch].name} ${thatDay()}?`,
       `${m.brand} will be saved with 0 orders · $0.00 on ${CH_META[ch].name} — no photo needed. `
       + 'If orders show up later, open the card again and undo it.',
-      'Yes — no sales today', () => {
+      `Yes — no sales ${thatDay()}`, () => {
         const prev = channelValue(ch) || {};
         setChannelValue(ch, { noSales: true, finalOrders: 0, finalGmv: 0, gen: (prev.gen || 0) + 1 });
         renderChannelCards();
@@ -2687,7 +2795,7 @@ function wireChannel(card, ch) {
     const e = val.extras?.[i];
     if (!e) return;
     askConfirm('Remove this pending order?',
-      `Order photo #${i + 1}${e.orderRef ? ' (' + e.orderRef + ')' : ''} and its amount will be removed from tonight's total.`,
+      `Order photo #${i + 1}${e.orderRef ? ' (' + e.orderRef + ')' : ''} and its amount will be removed from the total.`,
       'Yes, remove it', () => {
         val.extras.splice(i, 1);
         markDupRefs(val);
@@ -3406,12 +3514,13 @@ async function saveAmend(mid, offset, from) {
   const m = findMerchant(mid);
   const rec = recordsFor(offset)[mid];
   if (!rec || rec.inFlight) return;
-  const date = dateForOffset(offset);
+  const date = dateForOffset(offset), day = dayLabel(offset);      // the day can turn before the answer is here
   if (!rec.recordId) rec.recordId = closingId(m, offset);
   if (!rec.confirmedAt) rec.confirmedAt = nowStamp();
   rec.staffName = rec.staffName || state.staff.name;
   rec.inFlight = true;
   rec.saveError = null;
+  const asked = pendingPick;             // a photo that is asked for from here on is not in it
   updateSaveBtn();
   try {
     const payload = buildPayload(m, rec, date);
@@ -3421,27 +3530,38 @@ async function saveAmend(mid, offset, from) {
     rec.saved = true;
     rec.serverSaved = true;
     rec.saveError = null;
-    rec.amendedBy = state.staff.name;
+    rec.amendedBy = payload.staffName;
     rec.auditEdited = rec.auditEdited || !!resp.edited;
     const bflag = typeof resp.billing === 'string' ? resp.billing : (resp.billing && resp.billing.flag) || '';
     rec.billingFlag = bflag;
     adoptLinks(rec, resp || {});
     if (rec.status !== 'Operated') rec.channels = {};
     rec._savedSig = sentSig;
-    toast(`${m.brand} — ${dayLabel(offset)} saved ✓, audit logged`
-      + (bflag === 'NO_BASELINE' ? ' · ⚠ no opening GMV that day' : ''));
+    // its form is still on screen, not a licensee's request for it
+    const here = viewingCtx({ m, mode: 'evening', offset }) && recordsFor(offset)[mid] === rec && state.current.from !== 'inbox';
+    const goesOn = here && (editedSinceSave(rec) || invalidFields(rec)        // changed meanwhile, or a new photo is being taken
+      || (pendingPick !== asked && viewingCtx(pendingPick.ctx)));
+    toast(goesOn ? `⚠ ${m.brand} — your last change is not saved yet. Tap Save again`
+      : `${m.brand} — ${day} saved ✓, audit logged`
+      + (bflag === 'NO_BASELINE' ? ' · ⚠ no opening GMV that day' : '')
+      + (resp.warnings && resp.warnings.length ? ` · ⚠ ${resp.warnings[0]}` : '')
+      + (from === 'checklist' && rec.status === 'Operated' ? ' · set the tablet back to today' : ''));
     Object.values(rv.months).forEach((mo) => { mo.stale = true; });     // their lists are read again
-    // the Checker stays on screen whatever was saved behind it; its form closes unless another one is open by now
-    if (checkerShown() || (from === 'checker' && viewingCtx({ m, mode: 'evening', offset }))) showChecker();
-    else if (from === 'review') {
-      if (rv.month && !rv.dayOpen) drawMonth(); else renderReview();     // the list, if it was gone back to meanwhile
-      show('view-review');
-    } else if (from !== 'checker') { backToChecklist(); }
+    // that form closes once nothing on it is left to save. Whatever else is on screen by now stays there, with the new figures
+    if (goesOn) updateSaveBtn();
+    else if (checkerShown() || (here && from === 'checker')) showChecker();
+    else if (here && from === 'checklist') backToChecklist();
+    else if (here || !$('view-review').classList.contains('hidden')) {
+      if (rv.month && !rv.dayOpen) drawMonth(); else renderReview();
+      if (here) show('view-review');
+    }
+    renderNights();
   } catch (e) {
     rec.inFlight = false;
     rec.saveError = e.name === 'AbortError' ? 'timed out after 90s' : e.message;
     toast(`❗ ${m.brand} NOT saved — ${rec.saveError}`);
     if (viewingCtx({ m, mode: 'evening', offset })) updateSaveBtn();
+    else renderNights();
   }
 }
 
@@ -3638,8 +3758,8 @@ function logoutRisks() {
     if (bm && !bm.inFlight && !bm.error && (bm.saved ? baselineDirty(m.id) : opens(bm) && baselineHasShots(m))) list.push({ m, kind: 'baseline' });
     Object.entries(state.history).forEach(([off, store]) => {   // Review edits not written back yet
       const h = store && store[m.id];
-      if (h && !h.inFlight && opens(h)
-          && (saveFailed(h) || (!h.saved && recHasChannelData(h)) || editedSinceSave(h))) {
+      if (h && opens(h)
+          && (h.inFlight || saveFailed(h) || (!h.saved && recHasChannelData(h)) || editedSinceSave(h))) {
         list.push({ m, kind: 'record', day: dayLabel(Number(off)) });
       }
     });
@@ -4186,6 +4306,7 @@ async function leaveChecker() {
   ck.home = null;
   backToChecklist();
   hydrateToday();                              // a visit read only the day it corrected. Unsaved work stays
+  readNights();
   liveStart();
 }
 function maySwitchSite() {            // unsaved work: the same question as Switch site

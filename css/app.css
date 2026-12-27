@@ -703,6 +703,19 @@ button, input, select, .chip, .merchant-card, .staff-btn, .site-btn,
    own headers. The table stays the working surface — it is what a supervisor
    actually reads — but it lives in a panel instead of floating on the ground.
    ========================================================================== */
+/* ---------- The nights before, above tonight's list ---------- */
+.nights .section-label, .nights .section-label .ic { color: var(--amber); }
+.nights .merchant-card { border-left-color: var(--amber); }
+.nights .ab-note { margin: -2px 16px 9px; }
+.nights > .ab-note { margin-top: 20px; }
+.nights > .chip { margin-left: 16px; }
+.nights-all {
+  display: block; width: calc(100% - 32px); min-height: 44px; margin: 8px 16px 0; border: 0; background: none;
+  font: inherit; font-size: 14px; font-weight: 700; color: var(--amber); cursor: pointer;
+}
+@media (min-width: 900px) and (max-width: 1279.98px) {
+  .nights .m-tags .amend { display: none; }      /* the table is narrow there and the day would lie on the names: the panel's heading says it */
+}
 /* ---------- Tenant amendment inbox ---------- */
 .dinein-entry.amend { border-left: 4px solid var(--amber); }
 .dinein-entry.amend .ic:first-child { color: var(--amber); }
@@ -916,6 +929,10 @@ button, input, select, .chip, .merchant-card, .staff-btn, .site-btn,
   }
   .ck-panel:has(> .section-label.hidden) { display: none; }
   .ck-panel:has(> .merchant-list:empty) { display: none; }
+  .nights .ab-note { margin: 0; padding: 11px var(--pad); border-bottom: 1px solid var(--line); }
+  .nights > .ab-note { margin-top: 22px; padding: 0; border: 0; }
+  .nights > .chip { margin: 10px 0 0; }
+  .nights-all { width: 100%; margin: 0; border-top: 1px solid var(--line); }
 
   .section-label, .panel-h {
     display: flex; align-items: center; gap: 9px;

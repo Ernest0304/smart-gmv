@@ -140,7 +140,8 @@ const DEMO = (() => {
       kitchen: m.kitchen, brand: m.brand, sfdcId: m.sfdcId, status: 'Operated',
       staff: `${CREW[1 + Math.floor(3 * dice(date))]} (st-demo)`, channels: {},
       edited: false, baselineRef: '', billables: {}, billingFlag: type === 'closing' ? 'OK' : '', notes: '', ...rest });
-    const leftOut = (m) => m.last < date || (m.brand === 'Wok & Ladle' && dom === '09') || at(m, 'Wok & Ladle', 3);
+    const leftOut = (m) => m.last < date || (m.brand === 'Wok & Ladle' && dom === '09') || at(m, 'Wok & Ladle', 3)
+      || at(m, 'Satay After Dark', 1) || at(m, 'Midnight Mochi', 1);          // last night: the first page asks for them
     return ALL.filter((m) => !leftOut(m)).flatMap((m) => {
       if (m.brand === 'Midnight Mochi' && weekday === 1) return [row(m, 'closing', '21', { status: 'Not operated' })];
       const channels = {}, billables = {}, notes = [];
@@ -278,8 +279,7 @@ const DEMO = (() => {
     if (p === '/api/records' && method === 'GET') {
       await wait(400);
       const from = query.get('from'), to = query.get('to'), records = [];
-      // a week and a month come without yesterday, as if nobody had entered it: Review has a day to fill in
-      for (let d = from; d <= to; d = daysAgo(-1, d)) if (from === to || d !== daysAgo(1)) records.push(...rowsOf(d));
+      for (let d = from; d <= to; d = daysAgo(-1, d)) records.push(...rowsOf(d));
       return reply({ records });
     }
     if (p === '/api/checker') {
