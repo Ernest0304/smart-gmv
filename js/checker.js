@@ -12,6 +12,7 @@ window.Checker = (() => {
   'use strict';
   const F = CheckerCore.fmt,
     FIRST = CheckerCore.firstDay,
+    LOOK = CheckerCore.lookDay,
     TYPED = CheckerCore.monthOf(FIRST); // months before this one come from the old history tabs: GMV only, no orders
   const METRIC = { n: 'Entries', gmv: 'GMV', orders: 'Orders' };
   const PAPER = { n: 24, gmv: 22, orders: 24, months: 13 }; // so many days of Daily, or months of Licensees, fit on a sheet: --pn in the style sheet
@@ -594,7 +595,7 @@ window.Checker = (() => {
       (a, b) => RANK[a.kind] - RANK[b.kind] || (a.date < b.date ? 1 : a.date > b.date ? -1 : 0) || a.lic.i - b.lic.i,
     );
   const isOpen = (x) => !(x.kind === 'check' && tickOf(x.lic, x.date));
-  const lookEnd = () => 'Entries are checked for odd figures from ' + F.dayY(C.lookFrom) + ' on';
+  const lookEnd = () => 'Odd figures are looked for from ' + F.dayY(C.lookFrom) + ' on';
 
   /* ---------- shared controls ---------- */
   const seg = (label, opts, cur, pickOne, hue) =>
@@ -1857,7 +1858,7 @@ window.Checker = (() => {
         'ul',
         { class: 'zero' },
         S.date === LAST ? sayings().map((t) => h('li', { class: 'say' }, ic('flag', 16), t)) : null,
-        list.length ? null : yes('Nothing left to look at'),
+        list.length || S.date < C.lookFrom ? null : yes('Nothing left to look at'),
         has('dup') ? null : yes('Nothing entered twice'),
         has('unmapped') || S.date < C.lookFrom ? null : yes('Every name is in the licensee list'),
         from < C.lookFrom ? h('li', null, lookEnd()) : null,
@@ -5096,7 +5097,7 @@ window.Checker = (() => {
     const W = onPaper ? 1031 : innerWidth; // the width of the sheet, see css/checker.css
     const w = phone.matches ? W - 64 : W <= 980 ? W - 80 : Math.min(1360, W - 56) - (W <= 1180 ? 260 : 320) - 16 - 40;
     const any = R(maxD(C.addDays(s.date, -29), FIRST), s.date).n > 0;
-    const items = runs(C.issues(FIRST, d).filter((x) => x.lic.i === l.i && isOpen(x))).sort((a, b) =>
+    const items = runs(C.issues(LOOK, d).filter((x) => x.lic.i === l.i && isOpen(x))).sort((a, b) =>
         a.date < b.date ? 1 : -1,
       ),
       said = reasonsIn(l, FIRST, s.date);
@@ -5307,7 +5308,7 @@ window.Checker = (() => {
               'div',
               { class: 'hd' },
               h('h2', null, 'Needs a look'),
-              h('span', { class: 'n' }, 'since ' + F.dayY(FIRST)),
+              h('span', { class: 'n' }, 'since ' + F.dayY(LOOK)),
             ),
             items.length
               ? h(
@@ -5333,8 +5334,10 @@ window.Checker = (() => {
                     ),
                   ),
                 )
-              : h('p', { class: 'kv' }, 'Nothing to look at'),
-            l.first && l.first < C.lookFrom ? h('p', { class: 'kv end' }, lookEnd()) : null,
+              : d < C.lookFrom
+                ? null
+                : h('p', { class: 'kv' }, 'Nothing to look at'),
+            d < C.lookFrom || LOOK < C.lookFrom ? h('p', { class: 'kv end' }, lookEnd()) : null,
           ),
           said.length
             ? h(

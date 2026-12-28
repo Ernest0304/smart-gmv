@@ -9,6 +9,7 @@ const CheckerCore = (() => {
   const FIRST_DAY = '2026-04-01';                 // entries begin here
   const FIRST_REC_MONTH = '2026-04';              // months before this one have a typed total per licensee, no entries
   const FIRST_TYPED_MONTH = '2024-11';
+  const LOOK_DAY = '2026-12-01';                  // odd figures are looked for from here on
 
   /* ---------- days: 'YYYY-MM-DD' everywhere, so they compare as text ---------- */
   const iso = (n) => { const s = String(n); return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6); };
@@ -243,9 +244,10 @@ const CheckerCore = (() => {
 
     /* ---------- worth a second look ----------
        The rules and the words are those of the Checker in Google Sheets: both have to name the same days. Only entries of the app are looked at,
-       twenty weeks back, the running one included. What they are compared with may be older, and from the old form.
+       from LOOK_DAY on and at most twenty weeks back, the running one included. What they are compared with may be older, and from the old form.
        Only delivery counts: some enter the dine-in of a whole month as one sum. */
-    api.lookFrom = addDays(weekStart(D.lastDay), -7 * 19);
+    const weeks = addDays(weekStart(D.lastDay), -7 * 19);
+    api.lookFrom = weeks > LOOK_DAY ? weeks : LOOK_DAY;
     const before = keep((d) => [1, 2, 3, 4, 5, 6, 7].map((n) => addDays(d, -n)));
     const mates = keep((site) => lic.filter((l) => l.site === site).sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1)));
     const orders = (n) => n + (n === 1 ? ' order' : ' orders');
@@ -319,7 +321,7 @@ const CheckerCore = (() => {
         const less = both.filter((c) => c[4] != null && (c[1] < c[3] || c[2] < c[4])).map((c) => c[0]);
         if (less.length) out.push({ code: 'less', left: less, text: less.join(' and ') + ' left out: less at closing than at 10 am' });
         if (none.length) out.push({ code: 'nobase', left: none, text: none.join(' and ') + ' left out: no 10 am reading that day' });
-        if (!less.length && !none.length) out.push(flags & CHECK ? { code: 'late', text: 'The 10 am reading was only confirmed after the closing, see the note' } : { code: 'nobase', text: 'No 10 am reading that day' });
+        if (!less.length && !none.length) out.push(flags & CHECK ? { code: 'late', text: 'The 10 am reading was put in or changed late, see the note' } : { code: 'nobase', text: 'No 10 am reading that day' });
       }
       /* the app made this row when the dine-in of the month was saved */
       if (r[KITCHEN] === 0 && !r.slice(3, 9).some((v) => v > 0) && /no delivery capture/.test(x.note)) {
@@ -387,5 +389,5 @@ const CheckerCore = (() => {
     return api;
   }
 
-  return { model, fmt, addDays, diffDays, dow, weekStart, monthOf, addMonths, monthEnd, iso, firstDay: FIRST_DAY };
+  return { model, fmt, addDays, diffDays, dow, weekStart, monthOf, addMonths, monthEnd, iso, firstDay: FIRST_DAY, lookDay: LOOK_DAY };
 })();

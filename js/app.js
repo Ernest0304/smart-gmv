@@ -229,7 +229,7 @@ const state = {
   baselines: {},                    // `${mid}:${ch}` -> baseline reading
   // `saved` means the SERVER acknowledged the row — a shot sitting in phone
   // memory is not evidence yet, so nothing keys off local state alone.
-  baselineMeta: {},                 // merchantId -> { recordId, confirmedAt, saved, inFlight, error }
+  baselineMeta: {},                 // merchantId -> { recordId, confirmedAt, saved, inFlight, error, has + hasStatus / sent: what the server has / the readings on their way }
   hydrateError: null,               // set when today's saved records could not be loaded
   current: null,                    // { m, mode, offset, from }
   viewer: null,                     // { ch, pendingBox }
@@ -259,6 +259,9 @@ function businessDate() {
   const d = new Date(Date.now() - 6 * 3600 * 1000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+/* From 3 pm of the day on, the screens of a 24-hour kitchen no longer show its opening GMV but the day's own sales:
+   what is shot now would be missing from the bill. The server marks an opening put in from the same hour on. */
+const openingOver = () => nowStamp() >= `${state.salesDate} 15:00`;
 function bizDayLabel(ymd) {                 // "Thu, 25 Sept" — the header shows the BUSINESS day
   const [y, mo, d] = ymd.split('-').map(Number);
   return new Date(y, mo - 1, d).toLocaleDateString('en-SG', { weekday: 'short', day: 'numeric', month: 'short' });
@@ -1092,6 +1095,9 @@ async function hydrateTodayInner(live = false) {   // -> true when today's recor
       const m = merchantForRow(sr);
       if (!m) return;
       const baseline = sr.recordType === 'baseline';
+      // the readings the server has; a platform without a figure has none. Kept also while something else is entered here
+      const has = baseline && Object.fromEntries(Object.entries(sr.channels).filter(([, c]) => numOrU(c.gmv) !== undefined));
+      if (baseline) Object.assign(state.baselineMeta[m.id] = state.baselineMeta[m.id] || {}, { hasStatus: sr.status || 'Operated', has });
       if (open && !open.offset && open.m.id === m.id) {
         redraw = true;
         if (baseline === (open.mode === 'baseline')) under = sr;
@@ -1111,7 +1117,7 @@ async function hydrateTodayInner(live = false) {   // -> true when today's recor
         if (bm.inFlight || bm.error || (bm.saved && baselineDirty(m.id))) return;
         state.baselineMeta[m.id] = { recordId: sr.recordId, saved: true,
           savedAt: sr.timestamp || '',
-          status: sr.status || 'Operated', savedStatus: sr.status || 'Operated' };
+          status: sr.status || 'Operated', savedStatus: sr.status || 'Operated', hasStatus: sr.status || 'Operated', has };
         Object.entries(sr.channels).forEach(([ch, c]) => {
           const key = `${m.id}:${ch}`;
           const was = {
@@ -1266,6 +1272,7 @@ function ensureBusinessDate(intent) {       // -> 'current' | 'rolled' | 'asked'
 
 const LIVE_MS = 20000;
 let liveVer = null, liveTimer = null, liveBusy = false, answered = 0;      // answered: saves of tonight's round from this phone
+let drawnOver = false;                      // openingOver() when the first page was drawn
 /* The number that came with the answer of a save. One further on: only that save. Otherwise the next poll reads the
    day: others saved too, or a poll was faster than the answer and passed over the record that was on its way.
    Only for a record of the list that is here now: after another site and back, the list was read without it */
@@ -1279,6 +1286,7 @@ async function liveTick() {
   if (CONFIG.demo || !state.staff || !state.site || state.site.id === CATERING_SITE) return;
   if (document.hidden || $('view-checklist').classList.contains('hidden') || state.hydrating || liveBusy) return;
   if (ensureBusinessDate() !== 'current') return;
+  if (drawnOver !== openingOver()) renderChecklist();
   liveBusy = true;
   try {
     const r = await api(`/api/records/version?site=${state.site.id}`);
@@ -1298,7 +1306,7 @@ function liveStart() { liveStop(); liveTimer = setInterval(liveTick, LIVE_MS); }
 function liveStop() { if (liveTimer) clearInterval(liveTimer); liveTimer = null; liveVer = null; }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) {
   ensureBusinessDate(); liveTick();
-  if (!$('view-capture').classList.contains('hidden')) renderBaselineBanner();      // "tap Yesterday" was true the day before
+  if (!$('view-capture').classList.contains('hidden')) { renderBaselineBanner(); updateSaveBtn(); }      // "tap Yesterday" was true the day before
 } });
 function merchantDone(m) {
   const r = state.records[m.id];
@@ -1325,6 +1333,7 @@ function unsavedRecords() {
   return list;
 }
 function renderChecklist() {
+  drawnOver = openingOver();
   renderAutoNext();
   /* Disabled brands are hidden from capture but stay in state.merchants,
      so Review (history) and Manage brands still see them. */
@@ -1466,7 +1475,7 @@ function renderChecklist() {
       : bm.error ? ['flagred', ic('bang') + ' not saved']
       : reading ? ['pending', ic('loader') + ' reading…']
       : baselineHasShots(m) ? ['flag', ic('dot') + ' confirm']
-      : ['flag todo', '○ shoot opening'];
+      : ['flag todo', drawnOver ? '○ 10 am photo?' : '○ shoot opening'];
     return `<div class="merchant-card ${bm.error ? 'failed' : ''}" data-id="${esc(m.id)}" data-mode="baseline">
       <div class="m-kitchen">${esc(m.kitchen)}</div>
       <div class="m-info"><div class="m-name">${esc(m.brand)}</div>
@@ -2466,17 +2475,25 @@ function renderBaselineBanner() {
   }
   if (mode === 'baseline') {
     if (baseStatus(m.id) !== 'Operated') { el.classList.add('hidden'); return; }
-    el.innerHTML = `${ic('sun')} <b>${esc(m.brand)} runs 24 hours.</b> Shoot each screen now — stored as today's opening GMV and deducted automatically tonight. Nothing is billed from this shot.`;
+    const empty = coreFor(m).some((ch) => state.baselines[`${m.id}:${ch}`]?.finalGmv === undefined);
+    el.innerHTML = openingOver()
+      ? `${ic('alert')} <b>Only sales up to about 10 am on ${esc(bizDayLabel(state.salesDate))} go in here.</b> ${empty
+        ? "If photos were taken then, tap Upload, then save. If not, leave it empty and do tonight's closing as usual. Type 0 only if no order came before 10 am. " : ''}Never tonight's total: the bill would be too low.`
+      : `${ic('sun')} <b>${esc(m.brand)} runs 24 hours.</b> Shoot each screen now — stored as today's opening GMV and deducted automatically tonight. Nothing is billed from this shot.`;
     el.classList.remove('hidden');
   } else if (m.overnight) {
     const bm = state.baselineMeta[m.id] || {};
+    const none = bm.has && bm.hasStatus === 'Operated' && coreFor(m).find((ch) => !bm.has[ch]);
+    const its = none ? `${chName(none)} ` : '';
     el.innerHTML = bm.inFlight
       ? `${ic('loader')} <b>Opening GMV is saving right now.</b> Give it a moment — the save button unlocks as soon as it lands.`
-      : bm.saved && bm.savedStatus === 'Not operated'
+      : bm.has && bm.hasStatus === 'Not operated'
       ? `${ic('alert')} <b>This morning was saved as “Not operated”.</b> If the shop did open, tonight's reading cannot auto-deduct — it will be flagged for supervisor review.`
-      : bm.saved
+      : bm.has && !none
       ? `${ic('moon')} 24-hr merchant — tonight's reading auto-deducts this morning's opening GMV. Both photos are kept as evidence.`
-      : `${ic('alert')} <b>No opening GMV today.</b> Tonight's reading cannot auto-deduct — it will be flagged for supervisor review. You can also go back and shoot the opening GMV first.`;
+      : `${ic('alert')} <b>No ${its}opening GMV today.</b> Tonight's ${its}reading cannot auto-deduct — it will be flagged for supervisor review. ${dayStale() ? "Just do that day's closing here."
+        : openingOver() ? "If photos were taken at about 10 am, go back and upload them first. If not, just do tonight's closing here."
+          : 'You can also go back and shoot the opening GMV first.'}`;
     el.classList.remove('hidden');
   } else {
     el.classList.add('hidden');
@@ -2511,6 +2528,8 @@ function renderChannelCards() {
   }
   const off = (ch) => CORE.includes(ch) && !coreFor(m).includes(ch);
   const chans = (mode === 'baseline' ? coreFor(m) : m.channels.filter((ch) => !off(ch)));
+  const bm = (mode === 'evening' && !state.current.offset && m.overnight && state.baselineMeta[m.id]) || {};
+  const opening = (bm.inFlight ? bm.sent : bm.has) || {};      // what is deducted tonight, not what is changed here without a save
   wrap.innerHTML = chans.map((ch) => {
     const meta = CH_META[ch];
     const val = channelValue(ch) || {};
@@ -2524,7 +2543,6 @@ function renderChannelCards() {
         <span>${meta.name} — none ${thatDay()}</span><b>＋ Add</b>
       </button>`;
     }
-    const base = mode === 'evening' && !state.current.offset && m.overnight && CORE.includes(ch) ? state.baselines[`${m.id}:${ch}`] : null;
     const head = meta.wm
       ? `<img class="ch-wm" src="${meta.wm}" alt="${meta.name}">`
       : `<div class="ch-logo ${meta.cls}">${meta.logo}</div>
@@ -2534,7 +2552,7 @@ function renderChannelCards() {
         ${head}
         <div class="ch-hint">${m.aigens && ch === 'others' ? 'AIGENS line on X-Reading' : meta.hint}</div>
       </div>
-      <div class="ch-body">${channelBodyHTML(ch, val, base, mode)}</div>
+      <div class="ch-body">${channelBodyHTML(ch, val, opening[ch], mode)}</div>
     </div>`;
   }).join('');
 
@@ -2651,7 +2669,8 @@ function channelBodyHTML(ch, val, base, mode) {
          <button class="photo-slot up-btn"><span class="cam">${ic('image')}</span> Upload</button>
        </div>
        <div class="no-photo-note">${aiChannel
-         ? 'You can type the numbers first — but a photo is required as evidence before saving.'
+         ? mode === 'baseline' && openingOver() ? 'Typed numbers need a photo too: one that shows the sales up to about 10 am. 0 needs no photo.'
+           : 'You can type the numbers first — but a photo is required as evidence before saving.'
          : 'This channel is manual — type the numbers. A photo is optional here.'}</div>`
        + (aiChannel && mode === 'evening' && CORE.includes(ch) && !state.current.m.overnight
          ? `<div class="extras-add-row"><button class="extras-add ns-btn">${ic('dot')} No sales on ${CH_META[ch].name} ${thatDay()}</button></div>`
@@ -2661,8 +2680,8 @@ function channelBodyHTML(ch, val, base, mode) {
     extra = `<div class="deduct-box">${ic('sun')} Stored as today's opening GMV — deducted tonight. Not billed.</div>`;
   } else if (base && channelHasData(val)) {
     const x = extrasTotals(val);
-    const bOrders = Number(base.finalOrders ?? base.orders ?? 0);
-    const bGmv = Number(base.finalGmv ?? base.gmv ?? 0);
+    const bOrders = Number(base.orders);
+    const bGmv = Number(base.gmv);
     const bo = (o ?? 0) + x.n - bOrders;
     const bg = (g ?? 0) + x.gmv - bGmv;
     extra = `<div class="deduct-box">${ic('sun')} Opening GMV this morning: ${bOrders} orders · ${money(bGmv)}<br>
@@ -3263,7 +3282,7 @@ function updateSaveBtn() {
         : `Confirm opening GMV & save${settled.length < coreFor(m).length ? ' (partial)' : ''}`;
     }
     else if (reading) { btn.disabled = true; btn.textContent = 'Reading… hang on a moment'; }
-    else { btn.disabled = true; btn.textContent = 'Shoot the screens to start'; }
+    else { btn.disabled = true; btn.textContent = openingOver() ? 'Upload the 10 am photos to start' : 'Shoot the screens to start'; }
     return;
   }
   const rec = curRec();
@@ -3489,9 +3508,10 @@ async function saveRecord(mid) {
       if (rec.status !== 'Operated') rec.channels = {};
       rec._savedSig = sentSig;             // edits made while the save was in flight stay "unsaved"
       if (resp && resp.billing === 'NO_BASELINE') {
-        toast(`${m.brand} saved — ⚠ no opening GMV this morning · flagged for supervisor`);
+        toast(`${m.brand} saved — ⚠ a 10 am reading is missing · flagged for supervisor`);
       }
       else if (resp && resp.warnings && resp.warnings.length) toast(`${m.brand} saved — ⚠ ${resp.warnings[0]}`);
+      else if (resp && resp.billing === 'CHECK') toast(`${m.brand} saved — ⚑ your supervisor will check tonight's and the 10 am reading`);
       else toast(`${m.brand} saved ✓`);
     }
     refreshAfterSave(mid);
@@ -3571,9 +3591,8 @@ async function saveBaseline(mid) {
   if (meta.inFlight) return;
   const bs = meta.status || 'Operated';
   if (!meta.recordId) meta.recordId = recordIdFor(m, 'baseline');
-  if (!meta.confirmedAt) meta.confirmedAt = nowStamp();
   const channels = {};
-  const sent = {};
+  const sent = {}, has = {};
   if (bs === 'Operated') {
     coreFor(m).forEach((ch) => {
       const b = state.baselines[`${mid}:${ch}`];
@@ -3586,11 +3605,16 @@ async function saveBaseline(mid) {
       else if (b.photoLink) c.photoLink = b.photoLink;
       channels[ch] = c;
       sent[ch] = b;
+      has[ch] = { orders: b.finalOrders, gmv: b.finalGmv };
     });
-    if (!Object.keys(channels).length) { toast('Shoot at least one screen first'); return; }
+    if (!Object.keys(channels).length) { toast(openingOver() ? 'Upload at least one 10 am photo first' : 'Shoot at least one screen first'); return; }
   }
+  // the time goes with the readings: a try that failed keeps it when it is sent again, what is put in or changed after it does not
+  const tried = JSON.stringify([bs, has]);
+  if (meta.tried !== tried) { meta.tried = tried; meta.confirmedAt = nowStamp(); }
   meta.inFlight = true;
   meta.error = null;
+  meta.sent = has;
   // Non-blocking (supervisor feedback 30 Jul): head back to the list right
   // away — the morning card shows ⬆ saving… and flips ✓/❗ when the server answers.
   const onBaselineView = !$('view-capture').classList.contains('hidden')
@@ -3607,7 +3631,16 @@ async function saveBaseline(mid) {
       meta.saved = true; meta.error = null;
       meta.savedAt = nowStamp();
       meta.savedStatus = bs;
+      meta.has = has; meta.hasStatus = bs;
       if (state.baselineMeta[mid] === meta) noteVersion(resp);
+      // A closing saved before this opening was flagged NO_BASELINE; the server
+      // has just re-billed it against this reading — the card shows that now,
+      // not at the next reload.
+      const rc = resp.recomputed;
+      const closing = rc && state.records[mid];
+      if (closing && closing.saved && (!rc.closingId || rc.closingId === closing.recordId) && rc.flag !== undefined) {
+        closing.billingFlag = rc.flag || '';
+      }
       if (bs !== 'Operated') {
         // any shots on the phone are superseded by the status save
         coreFor(m).forEach((ch) => { delete state.baselines[`${mid}:${ch}`]; });
@@ -3618,7 +3651,7 @@ async function saveBaseline(mid) {
             channels: {}, expanded: {} };
         }
         toast(bs === 'No Sales'
-          ? `${m.brand}: no overnight sales recorded ✓ — tonight is billed in full`
+          ? `${m.brand}: no overnight sales recorded ✓ — tonight is billed in full${rc && rc.flag === 'CHECK' ? ' · ⚑ your supervisor will check it' : ''}`
           : autoSet
           ? `${m.brand} closed for today ✓ — tonight's record set to “Not operated”`
           : `${m.brand} opening saved as “Not operated” ✓ — tonight's record already exists, please check it`);
@@ -3628,15 +3661,8 @@ async function saveBaseline(mid) {
           if (b && link) { b.photoLink = link; b.photoDirty = false; b.photoUrl = undefined; b._dirty = false; }
         });
         Object.values(sent).forEach((b) => { b._dirty = false; });
-        // A closing saved before this opening was flagged NO_BASELINE; the server
-        // has just re-billed it against this reading — the card shows that now,
-        // not at the next reload.
-        const rc = resp.recomputed;
-        const closing = rc && state.records[mid];
-        if (closing && closing.saved && (!rc.closingId || rc.closingId === closing.recordId) && rc.flag !== undefined) {
-          closing.billingFlag = rc.flag || '';
-        }
-        toast(`${m.brand} opening GMV recorded ✓ — deducted automatically tonight`);
+        toast(rc && rc.flag === 'CHECK' ? `${m.brand} opening GMV recorded — ⚑ your supervisor will check it`
+          : `${m.brand} opening GMV recorded ✓ — deducted automatically tonight`);
       }
     }
     if (!$('view-checklist').classList.contains('hidden')) renderChecklist();
